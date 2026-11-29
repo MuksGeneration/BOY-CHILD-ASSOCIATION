@@ -186,12 +186,8 @@ export const HomePage: React.FC = () => {
               <div className="relative h-full min-h-[340px] rounded-2xl overflow-hidden shadow-2xl border border-white/10">
                 <div className="absolute top-4 left-4 p-2 rounded-2xl bg-white/95 backdrop-blur-md border border-white/20 shadow-xl flex items-center gap-2.5 z-10">
                   <img
-                    src="/assets/aistudio/Screenshot_20260801_081145_WhatsApp__1__8a50926e.jpg"
+                    src="/logo.png"
                     alt="Boy Child Association Official Logo"
-                    onError={(e) => {
-                      e.currentTarget.onerror = null;
-                      e.currentTarget.src = '/logo.png';
-                    }}
                     className="w-11 h-11 object-contain rounded-full bg-white"
                   />
                   <div className="pr-2 text-left">

@@ -1,0 +1,15 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /coordinator
+Disallow: /safeguarding
+Disallow: /hub
+Disallow: /guardian
+Disallow: /mentor
+Disallow: /partner
+Disallow: /instructor
+Disallow: /learning-manager
+Disallow: /verify
+Disallow: /auth
+
+Sitemap: https://boy-child-association.ai.studio/sitemap.xml

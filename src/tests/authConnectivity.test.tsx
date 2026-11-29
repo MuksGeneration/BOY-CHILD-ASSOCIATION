@@ -8,7 +8,7 @@ import { AuthProvider } from '../hooks/useAuth';
 import * as UseAuthModule from '../hooks/useAuth';
 import { AuthPage, getPostAuthRoute } from '../features/auth/AuthPage';
 import { ProtectedRoute } from '../App';
-import { validateFirebaseConfig } from '../lib/firebase/config';
+import { validateFirebaseConfig, resolveFirestoreDatabaseId } from '../lib/firebase/config';
 import {
   classifyFirestoreError,
   mapAuthErrorToUserMessage,
@@ -18,6 +18,7 @@ import {
 import { handleFirestoreError, OperationType } from '../lib/firebase/errors';
 import { isDemoModeEnabled } from '../lib/firebase/firebase';
 import { mockStore } from '../lib/firebase/mockStore';
+import { signUpSchema } from '../lib/validation/schemas';
 
 function renderWithRouter(ui: React.ReactElement, initialEntries: string[] = ['/auth']) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -173,6 +174,32 @@ describe('Firebase Configuration, Error Classification & Retry Resilience', () =
     expect(denied.reachable).toBe(false);
     expect(denied.state).toBe('permission_denied');
     expect(denied.diagnosticRef).toBe('BCA-PERM-DENIED');
+
+    const timedOut = await runFirestoreConnectivityDiagnostic(() => new Promise(() => undefined), 30);
+    expect(timedOut.reachable).toBe(false);
+    expect(timedOut.state).toBe('unreachable');
+    expect(timedOut.diagnosticRef).toBe('BCA-NET-UNAVAILABLE');
+  });
+
+  it('rejects Realtime Database URLs passed via VITE_FIREBASE_DATABASE_ID and falls back to named Firestore DB ID', () => {
+    const resolved = resolveFirestoreDatabaseId(
+      'https://boy-child-association-9a36f-default-rtdb.firebaseio.com/',
+      'ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0'
+    );
+    expect(resolved).toBe('ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0');
+
+    const rtdbInvalid = validateFirebaseConfig({
+      apiKey: 'AIzaTestKey123456',
+      authDomain: 'bca-test.firebaseapp.com',
+      projectId: 'bca-test',
+      storageBucket: 'bca-test.appspot.com',
+      messagingSenderId: '12345',
+      appId: '1:12345:web:abc',
+      measurementId: '',
+      firestoreDatabaseId: 'https://boy-child-association-9a36f-default-rtdb.firebaseio.com/',
+    });
+    expect(rtdbInvalid.valid).toBe(false);
+    expect(rtdbInvalid.issues.some((i) => i.includes('databaseId'))).toBe(true);
   });
 });
 
@@ -406,4 +433,198 @@ describe('Role-Based Routing, Recovery UI & Pending Account RBAC', () => {
     expect(screen.getByText(/Account Pending Approval/i)).toBeTruthy();
     expect(screen.queryByText('Mentor Operations')).toBeNull();
   });
+
+  it('never throws Cannot read properties of undefined (reading uid) when mockStore.users is replaced by live Firestore snapshots', () => {
+    const snapshotUsers = { ...mockStore.users };
+    const snapshotApps = [...mockStore.membershipApplications];
+    const snapshotPartnerApps = [...mockStore.partnerApplications];
+    const snapshotMentorApps = [...mockStore.mentorApplications];
+
+    try {
+      const liveAdmin = {
+        ...mockStore.users.usr_admin_kato,
+        uid: 'live_admin_uid_001',
+        fullName: 'Live Admin Kato',
+        email: 'admin-live@bca.ug',
+        role: 'admin' as const,
+        status: 'active' as const,
+      };
+      const targetMember = {
+        ...mockStore.users.usr_boy_active,
+        uid: 'live_boy_uid_002',
+        fullName: 'Samuel Live Boy',
+        email: 'samuel-live@bca.ug',
+        status: 'pending_guardian_consent' as const,
+      };
+
+      // Simulate live login followed by subscribeCoordinatorData replacing mockStore.users (no usr_boy_active key)
+      mockStore.setCurrentUserRecord(liveAdmin);
+      mockStore.users = {
+        [targetMember.uid]: targetMember,
+      };
+
+      expect(mockStore.getCurrentUser().uid).toBe(liveAdmin.uid);
+
+      const app = mockStore.addMembershipApplication({
+        applicantUid: targetMember.uid,
+        fullName: targetMember.fullName,
+        dateOfBirth: '2006-04-01',
+        calculatedAge: 20,
+        ageCategory: 'young_adult_18_35',
+        district: 'Kampala',
+        town: 'Kampala Central',
+        interests: ['Digital Literacy'],
+      });
+
+      expect(() => mockStore.reviewMembershipApplication(app.id, 'approved')).not.toThrow();
+      expect(app.status).toBe('approved');
+      expect(app.reviewedBy).toBe(liveAdmin.uid);
+      expect(mockStore.users[targetMember.uid].status).toBe('active');
+
+      // Ensure other admin/coordinator approval and RBAC operations also work seamlessly
+      const partnerApp = mockStore.submitPartnerProposal({
+        applicantUid: 'live_partner_003',
+        orgName: 'Kampala Youth Hub',
+        orgType: 'community_cbo',
+        applicationType: 'institutional_partner',
+        contactPerson: 'Grace Namukasa',
+        phone: '+256700000123',
+        email: 'partner@kampalahub.ug',
+        district: 'Kampala',
+        proposal: 'Vocational carpentry workshops for young men.',
+      });
+      expect(() => mockStore.reviewPartnerApplication(partnerApp.id, 'approved')).not.toThrow();
+      expect(() => mockStore.assignUserRole(targetMember.uid, 'mentor', false, false)).not.toThrow();
+      expect(() => mockStore.suspendUser(targetMember.uid, true, 'Compliance review')).not.toThrow();
+      if (mockStore.mentorApplications[0]) {
+        expect(() => mockStore.vetMentor(mockStore.mentorApplications[0].id, true)).not.toThrow();
+      }
+      if (mockStore.courses[0]) {
+        expect(() => mockStore.reviewCoursePublication(mockStore.courses[0].id, 'published', liveAdmin.uid)).not.toThrow();
+      }
+
+      // Even if mockStore.users is completely empty and liveCurrentUser is cleared, getCurrentUser stays non-null
+      mockStore.setCurrentUserRecord(null);
+      mockStore.users = {};
+      const fallback = mockStore.getCurrentUser();
+      expect(fallback).toBeTruthy();
+      expect(typeof fallback.uid).toBe('string');
+      expect(fallback.uid.length).toBeGreaterThan(0);
+      expect(() => mockStore.reviewMembershipApplication(app.id, 'rejected')).not.toThrow();
+    } finally {
+      mockStore.setCurrentUserRecord(null);
+      mockStore.users = snapshotUsers;
+      mockStore.membershipApplications = snapshotApps;
+      mockStore.partnerApplications = snapshotPartnerApps;
+      mockStore.mentorApplications = snapshotMentorApps;
+      mockStore.switchUser('usr_boy_active');
+    }
+  });
+
+  it('supports complete Forgot Password recovery UI, email prefill, resend, and Auth error mapping', async () => {
+    const resetSpy = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(UseAuthModule, 'useAuth').mockReturnValue({
+      user: null,
+      role: 'boy',
+      isUnder18Pending: false,
+      isSuspended: false,
+      isLiveFirebaseUser: false,
+      authReady: true,
+      profileStatus: 'idle',
+      profileError: null,
+      connectivityStatus: 'connected',
+      connectivityLatencyMs: 25,
+      firebaseConfigDiagnostic: {
+        configured: true,
+        configIssues: [],
+        projectId: 'boy-child-association-9a36f',
+        databaseId: 'test-db',
+        appCheckStatus: 'unconfigured',
+        emulatorActive: false,
+      },
+      checkFirestoreConnectivity: vi.fn(),
+      retryProfileLoad: vi.fn(),
+      signIn: vi.fn(),
+      signInWithGoogle: vi.fn(),
+      signUp: vi.fn(),
+      resetPassword: resetSpy,
+      resendVerificationEmail: vi.fn(),
+      signOut: vi.fn(),
+      switchPersona: vi.fn(),
+      allDemoUsers: {},
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/auth']}>
+          <AuthPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    // Prefill email in Sign In tab and switch to Forgot Password
+    fireEvent.change(screen.getByPlaceholderText('name@example.com'), {
+      target: { value: 'member.recovery@bca.ug' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Forgot password\?/i }));
+
+    const resetInput = screen.getByPlaceholderText('name@example.com') as HTMLInputElement;
+    expect(resetInput.value).toBe('member.recovery@bca.ug');
+
+    fireEvent.click(screen.getByRole('button', { name: /Send Reset Link/i }));
+    await waitFor(() => expect(resetSpy).toHaveBeenCalledWith('member.recovery@bca.ug'));
+
+    expect(screen.getByText(/Password Reset Link Sent/i)).toBeTruthy();
+    expect(screen.getByText(/member\.recovery@bca\.ug/i)).toBeTruthy();
+
+    // Resend link from confirmation card
+    fireEvent.click(screen.getByRole('button', { name: /Resend Reset Link/i }));
+    await waitFor(() => expect(resetSpy).toHaveBeenCalledTimes(2));
+
+    // Switch back to form using Try Different Email
+    fireEvent.click(screen.getByRole('button', { name: /Try Different Email/i }));
+    expect(screen.getByRole('button', { name: /Send Reset Link/i })).toBeTruthy();
+
+    // Map specific password reset errors cleanly
+    const rateLimited = mapAuthErrorToUserMessage({ code: 'auth/too-many-requests', message: 'Quota' });
+    expect(rateLimited.message).toMatch(/Too many attempts/i);
+    const badEmail = mapAuthErrorToUserMessage({ code: 'auth/invalid-email', message: 'Bad email' });
+    expect(badEmail.message).toMatch(/valid email address/i);
+  });
+
+  it('requires dateOfBirth in signUpSchema and enforces guardian consent fields for minors under 18', () => {
+    const missingDob = signUpSchema.safeParse({
+      fullName: 'Daniel Kato',
+      email: 'daniel@kampala.ug',
+      password: 'EmpowerUganda#2026',
+      confirmPassword: 'EmpowerUganda#2026',
+      agreeToTerms: true,
+    });
+    expect(missingDob.success).toBe(false);
+
+    const minorWithoutGuardian = signUpSchema.safeParse({
+      fullName: 'Samuel Okello',
+      email: 'samuel@kampala.ug',
+      password: 'EmpowerUganda#2026',
+      confirmPassword: 'EmpowerUganda#2026',
+      agreeToTerms: true,
+      dateOfBirth: '2013-05-10',
+    });
+    expect(minorWithoutGuardian.success).toBe(false);
+
+    const minorWithGuardian = signUpSchema.safeParse({
+      fullName: 'Samuel Okello',
+      email: 'samuel@kampala.ug',
+      password: 'EmpowerUganda#2026',
+      confirmPassword: 'EmpowerUganda#2026',
+      agreeToTerms: true,
+      dateOfBirth: '2013-05-10',
+      guardianName: 'Grace Okello',
+      guardianPhone: '0772123456',
+    });
+    expect(minorWithGuardian.success).toBe(true);
+  });
 });
+
+

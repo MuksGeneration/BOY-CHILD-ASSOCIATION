@@ -15,7 +15,7 @@ export const Footer: React.FC = () => {
           <div className="space-y-4">
             <div className="flex items-center gap-3">
               <img
-                src="/assets/aistudio/Screenshot_20260801_081145_WhatsApp__1__8a50926e.jpg"
+                src="/logo.png"
                 alt="Boy Child Association Official Logo"
                 className="w-12 h-12 object-contain rounded-full shadow-sm bg-white shrink-0"
               />

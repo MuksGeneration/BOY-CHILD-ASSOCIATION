@@ -190,7 +190,7 @@ export const GuardianPage: React.FC = () => {
         <div className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <img
-              src="/assets/aistudio/Screenshot_20260801_081145_WhatsApp__1__8a50926e.jpg"
+              src="/logo.png"
               alt="Boy Child Association Official Logo"
               className="w-14 h-14 object-contain rounded-full shadow-sm bg-white border border-slate-200 shrink-0 hidden sm:block"
             />
@@ -285,11 +285,13 @@ export const GuardianPage: React.FC = () => {
                             Assigned Circle &amp; Lead Mentor
                           </span>
                           <div className="font-bold text-[#1B365D]">
-                            {boyCircle ? boyCircle.name : 'Kampala Central Champions Circle'}
+                            {boyCircle ? boyCircle.name : 'Not yet assigned to a mentorship circle'}
                           </div>
-                          <div className="text-[11px] text-slate-500">
-                            {boyCircle?.meetingTime || 'Saturdays 10:00 AM'} · Lead: {boyCircle?.leadMentorName || 'Emmanuel Okello'}
-                          </div>
+                          {boyCircle && (
+                            <div className="text-[11px] text-slate-500">
+                              {boyCircle.meetingTime} · Lead: {boyCircle.leadMentorName}
+                            </div>
+                          )}
                         </div>
                       )}
 

@@ -657,7 +657,7 @@ export const SafeguardingCommandPage: React.FC = () => {
         <div className="bg-white rounded-2xl p-6 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <img
-              src="/assets/aistudio/Screenshot_20260801_081145_WhatsApp__1__8a50926e.jpg"
+              src="/logo.png"
               alt="Boy Child Association Official Logo"
               className="w-12 h-12 object-contain rounded-full bg-white border border-slate-200 shrink-0"
             />

@@ -9,6 +9,7 @@ import {
   passwordResetSchema,
   PasswordResetInput,
   calculatePasswordStrength,
+  calculateAgeFromDob,
   normaliseUgandanPhone,
 } from '../../lib/validation/schemas';
 import { useAuth } from '../../hooks/useAuth';
@@ -118,6 +119,8 @@ export const AuthPage: React.FC = () => {
   const [authError, setAuthError] = useState<UiAuthError | null>(null);
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const [resetSent, setResetSent] = useState(false);
+  const [lastResetEmail, setLastResetEmail] = useState('');
+  const [isResendingReset, setIsResendingReset] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [isRetryingProfile, setIsRetryingProfile] = useState(false);
 
@@ -155,6 +158,7 @@ export const AuthPage: React.FC = () => {
   const {
     register: registerSignIn,
     handleSubmit: handleSignInSubmit,
+    getValues: getSignInValues,
     formState: { errors: signInErrors, isSubmitting: isSubmittingSignIn },
   } = useForm<SignInInput>({
     resolver: zodResolver(signInSchema),
@@ -175,12 +179,16 @@ export const AuthPage: React.FC = () => {
   const {
     register: registerReset,
     handleSubmit: handleResetSubmit,
+    setValue: setResetValue,
     formState: { errors: resetErrors, isSubmitting: isSubmittingReset },
   } = useForm<PasswordResetInput>({
     resolver: zodResolver(passwordResetSchema),
   });
 
   const signUpPassword = watchSignUp('password') || '';
+  const signUpDob = watchSignUp('dateOfBirth') || '';
+  const calculatedSignUpAge = signUpDob ? calculateAgeFromDob(signUpDob) : -1;
+  const isMinorSignUp = calculatedSignUpAge >= 0 && calculatedSignUpAge < 18;
   const passwordStrength = calculatePasswordStrength(signUpPassword);
 
   const onSignIn = async (data: SignInInput) => {
@@ -211,14 +219,24 @@ export const AuthPage: React.FC = () => {
   const onSignUp = async (data: SignUpInput) => {
     setAuthError(null);
     setInfoNotice(null);
+    const derivedAge = calculateAgeFromDob(data.dateOfBirth);
+    const isMinor = derivedAge < 18;
+    const normGuardianPhone =
+      isMinor && data.guardianPhone ? normaliseUgandanPhone(data.guardianPhone).e164 : undefined;
     try {
       const created = await signUp(data.email, data.password, {
         fullName: data.fullName,
         role: 'boy',
-        status: 'active',
-        calculatedAge: 18,
+        status: isMinor ? 'pending_guardian_consent' : 'active',
+        calculatedAge: derivedAge,
+        guardianName: isMinor ? data.guardianName : undefined,
+        guardianPhone: normGuardianPhone,
       });
-      setInfoNotice('Account created. A verification email has been sent to your inbox.');
+      setInfoNotice(
+        isMinor
+          ? 'Account created in Pending Guardian Consent status. Ask your parent or guardian to approve consent.'
+          : 'Account created. A verification email has been sent to your inbox.'
+      );
       navigate(getPostAuthRoute(created), { replace: true });
     } catch (err: unknown) {
       setAuthError(mapAuthErrorToUserMessage(err));
@@ -227,11 +245,28 @@ export const AuthPage: React.FC = () => {
 
   const onReset = async (data: PasswordResetInput) => {
     setAuthError(null);
+    setInfoNotice(null);
     try {
       await resetPassword(data.email);
+      setLastResetEmail(data.email);
       setResetSent(true);
     } catch (err: unknown) {
       setAuthError(mapAuthErrorToUserMessage(err));
+    }
+  };
+
+  const handleResendReset = async () => {
+    if (!lastResetEmail) return;
+    setAuthError(null);
+    setInfoNotice(null);
+    setIsResendingReset(true);
+    try {
+      await resetPassword(lastResetEmail);
+      setInfoNotice(`Another password reset email has been dispatched to ${lastResetEmail}.`);
+    } catch (err: unknown) {
+      setAuthError(mapAuthErrorToUserMessage(err));
+    } finally {
+      setIsResendingReset(false);
     }
   };
 
@@ -309,7 +344,7 @@ export const AuthPage: React.FC = () => {
         <div id="bca-recaptcha-container" />
         <div className="bg-[#1B365D] text-white p-6 text-center">
           <img
-            src="/assets/aistudio/Screenshot_20260801_081145_WhatsApp__1__8a50926e.jpg"
+            src="/logo.png"
             alt="Boy Child Association Official Logo"
             className="w-16 h-16 object-contain rounded-full mx-auto mb-3 shadow-md bg-white p-0.5"
           />
@@ -392,7 +427,7 @@ export const AuthPage: React.FC = () => {
                 disabled={connectivityStatus === 'checking'}
                 className="py-2.5 px-3 border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold text-xs rounded-xl transition-colors min-h-[44px] disabled:opacity-50"
               >
-                Test Connection
+                {connectivityStatus === 'checking' ? 'Testing...' : 'Test Connection'}
               </button>
             </div>
 
@@ -414,6 +449,7 @@ export const AuthPage: React.FC = () => {
                 onClick={() => {
                   setMode('signin');
                   setAuthError(null);
+                  setInfoNotice(null);
                 }}
                 className={`py-3 transition-colors min-h-[44px] ${
                   mode === 'signin' ? 'border-b-2 border-[#005A9C] text-[#005A9C] bg-white' : 'text-slate-500 bg-slate-50'
@@ -426,6 +462,7 @@ export const AuthPage: React.FC = () => {
                 onClick={() => {
                   setMode('signup');
                   setAuthError(null);
+                  setInfoNotice(null);
                 }}
                 className={`py-3 transition-colors min-h-[44px] ${
                   mode === 'signup' ? 'border-b-2 border-[#005A9C] text-[#005A9C] bg-white' : 'text-slate-500 bg-slate-50'
@@ -438,6 +475,7 @@ export const AuthPage: React.FC = () => {
                 onClick={() => {
                   setMode('phone');
                   setAuthError(null);
+                  setInfoNotice(null);
                 }}
                 className={`py-3 transition-colors min-h-[44px] flex items-center justify-center gap-1 ${
                   mode === 'phone' ? 'border-b-2 border-[#005A9C] text-[#005A9C] bg-white' : 'text-slate-500 bg-slate-50'
@@ -532,8 +570,14 @@ export const AuthPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
-                          setMode('reset');
+                          const typedEmail = getSignInValues('email')?.trim();
+                          if (typedEmail) {
+                            setResetValue('email', typedEmail);
+                          }
+                          setAuthError(null);
+                          setInfoNotice(null);
                           setResetSent(false);
+                          setMode('reset');
                         }}
                         className="text-[11px] font-semibold text-[#005A9C] hover:underline"
                       >
@@ -632,6 +676,56 @@ export const AuthPage: React.FC = () => {
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Date of Birth <span className="text-[#DC2626]">*</span>
+                    </label>
+                    <input
+                      type="date"
+                      {...registerSignUp('dateOfBirth')}
+                      className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:border-[#005A9C] min-h-[44px]"
+                    />
+                    {signUpErrors.dateOfBirth && (
+                      <p className="text-xs text-[#DC2626] mt-1">{signUpErrors.dateOfBirth.message}</p>
+                    )}
+                  </div>
+
+                  {isMinorSignUp && (
+                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-3">
+                      <p className="text-[11px] font-semibold text-amber-900 leading-relaxed">
+                        Safeguarding Requirement (Age {calculatedSignUpAge}): Parent or guardian details are required, and your account remains in Pending Guardian Consent until verified.
+                      </p>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Parent / Guardian Full Name <span className="text-[#DC2626]">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          {...registerSignUp('guardianName')}
+                          placeholder="e.g. Grace Mukasa"
+                          className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 bg-white focus:border-[#005A9C] min-h-[44px]"
+                        />
+                        {signUpErrors.guardianName && (
+                          <p className="text-xs text-[#DC2626] mt-1">{signUpErrors.guardianName.message}</p>
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Parent / Guardian Uganda Phone <span className="text-[#DC2626]">*</span>
+                        </label>
+                        <input
+                          type="tel"
+                          {...registerSignUp('guardianPhone')}
+                          placeholder="0772123456"
+                          className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 bg-white focus:border-[#005A9C] min-h-[44px]"
+                        />
+                        {signUpErrors.guardianPhone && (
+                          <p className="text-xs text-[#DC2626] mt-1">{signUpErrors.guardianPhone.message}</p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Create Password (Min 10 characters) <span className="text-[#DC2626]">*</span>
                     </label>
                     <div className="relative">
@@ -717,13 +811,38 @@ export const AuthPage: React.FC = () => {
                         <CheckCircle2 className="w-7 h-7" />
                       </div>
                       <h3 className="font-heading text-lg font-bold text-[#1B365D]">Password Reset Link Sent</h3>
-                      <p className="text-xs text-slate-600">
-                        If an account matches that email, password reset instructions have been sent via Firebase Auth.
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        If an account matches{' '}
+                        <span className="font-semibold text-[#1B365D] break-all">{lastResetEmail}</span>, a secure Firebase password reset link has been sent. Please check your inbox and spam folder.
                       </p>
+                      <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-2">
+                        <button
+                          type="button"
+                          onClick={handleResendReset}
+                          disabled={isResendingReset}
+                          className="w-full sm:w-auto px-4 py-2.5 border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold text-xs rounded-xl min-h-[44px] disabled:opacity-50"
+                        >
+                          {isResendingReset ? 'Resending...' : 'Resend Reset Link'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetSent(false);
+                            setAuthError(null);
+                            setInfoNotice(null);
+                          }}
+                          className="w-full sm:w-auto px-4 py-2.5 border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold text-xs rounded-xl min-h-[44px]"
+                        >
+                          Try Different Email
+                        </button>
+                      </div>
                       <button
+                        type="button"
                         onClick={() => {
                           setMode('signin');
                           setResetSent(false);
+                          setAuthError(null);
+                          setInfoNotice(null);
                         }}
                         className="text-xs font-semibold text-[#005A9C] hover:underline block mx-auto pt-2"
                       >
@@ -733,30 +852,40 @@ export const AuthPage: React.FC = () => {
                   ) : (
                     <form onSubmit={handleResetSubmit(onReset)} className="space-y-4">
                       <p className="text-xs text-slate-600">
-                        Enter the email associated with your Boy Child Association account and we will send you a reset link.
+                        Enter the email associated with your Boy Child Association account and we will send you a secure password reset link via Firebase Auth.
                       </p>
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">Email Address</label>
-                        <input
-                          type="email"
-                          {...registerReset('email')}
-                          placeholder="name@example.com"
-                          className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:border-[#005A9C] min-h-[44px]"
-                        />
+                        <label htmlFor="reset-email" className="block text-xs font-semibold text-slate-700 mb-1">
+                          Email Address
+                        </label>
+                        <div className="relative">
+                          <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            id="reset-email"
+                            type="email"
+                            {...registerReset('email')}
+                            placeholder="name@example.com"
+                            className="w-full pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-300 focus:border-[#005A9C] min-h-[44px]"
+                          />
+                        </div>
                         {resetErrors.email && <p className="text-xs text-[#DC2626] mt-1">{resetErrors.email.message}</p>}
                       </div>
                       <div className="flex items-center justify-between pt-2">
                         <button
                           type="button"
-                          onClick={() => setMode('signin')}
-                          className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                          onClick={() => {
+                            setMode('signin');
+                            setAuthError(null);
+                            setInfoNotice(null);
+                          }}
+                          className="text-xs font-semibold text-slate-600 hover:text-slate-900 min-h-[44px]"
                         >
                           Back to Sign In
                         </button>
                         <button
                           type="submit"
                           disabled={isSubmittingReset}
-                          className="px-5 py-2.5 bg-[#005A9C] hover:bg-[#004980] text-white font-bold text-xs rounded-xl shadow-xs min-h-[44px]"
+                          className="px-5 py-2.5 bg-[#005A9C] hover:bg-[#004980] text-white font-bold text-xs rounded-xl shadow-xs min-h-[44px] disabled:opacity-50"
                         >
                           {isSubmittingReset ? 'Sending...' : 'Send Reset Link'}
                         </button>

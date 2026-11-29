@@ -761,8 +761,8 @@ service cloud.firestore {
         || (resource.data.status == 'published' && isEnrolledInCourse(resource.data.courseId));
 
       allow list: if isLearningManager()
-        || (isInstructor() && resource.data.createdBy == request.auth.uid)
-        || (isSignedIn() && resource.data.status == 'published' && isValidId(resource.data.courseId));
+        || isAssignedInstructor(resource.data.courseId)
+        || (resource.data.status == 'published' && isEnrolledInCourse(resource.data.courseId));
 
       allow create: if isValidId(lessonId)
         && isAssignedInstructor(request.resource.data.courseId)
@@ -787,8 +787,8 @@ service cloud.firestore {
 
       allow list: if resource.data.visibility == 'course_thumbnail'
         || isLearningManager()
-        || (isInstructor() && resource.data.uploadedBy == request.auth.uid)
-        || (isSignedIn() && isValidId(resource.data.courseId));
+        || isAssignedInstructor(resource.data.courseId)
+        || isEnrolledInCourse(resource.data.courseId);
 
       allow create: if isValidId(assetId)
         && isAssignedInstructor(request.resource.data.courseId)
@@ -824,8 +824,8 @@ service cloud.firestore {
 
       allow list: if isLearningManager()
         || (isSignedIn() && resource.data.userId == request.auth.uid)
-        || (isSignedIn() && isGuardian() && resource.data.isMinor == true)
-        || (isInstructor() && isValidId(resource.data.courseId));
+        || (isSignedIn() && isGuardian() && resource.data.guardianId == request.auth.uid)
+        || isAssignedInstructor(resource.data.courseId);
 
       allow create: if isValidId(enrollId) && (
         isLearningManager()
@@ -843,10 +843,9 @@ service cloud.firestore {
         || isAssignedInstructor(resource.data.courseId)
         || (isOwner(resource.data.userId)
             && isActiveAccount()
-            && request.resource.data.userId == resource.data.userId
-            && request.resource.data.courseId == resource.data.courseId
-            && request.resource.data.progressPercent >= 0
-            && request.resource.data.progressPercent <= 100
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['learningMinutes', 'updatedAt'])
+            && request.resource.data.learningMinutes is number
+            && request.resource.data.learningMinutes >= 0
             && request.resource.data.updatedAt == request.time);
 
       allow delete: if isAdmin();
@@ -860,7 +859,7 @@ service cloud.firestore {
 
       allow list: if isLearningManager()
         || (isSignedIn() && resource.data.userId == request.auth.uid)
-        || (isInstructor() && isValidId(resource.data.courseId));
+        || isAssignedInstructor(resource.data.courseId);
 
       allow create, update: if isValidId(progressId) && (
         isLearningManager()
@@ -878,8 +877,8 @@ service cloud.firestore {
         || (resource.data.status == 'published' && isEnrolledInCourse(resource.data.courseId));
 
       allow list: if isLearningManager()
-        || (isInstructor() && resource.data.createdBy == request.auth.uid)
-        || (isSignedIn() && resource.data.status == 'published' && isValidId(resource.data.courseId));
+        || isAssignedInstructor(resource.data.courseId)
+        || (resource.data.status == 'published' && isEnrolledInCourse(resource.data.courseId));
 
       allow create, update: if isValidId(assessmentId)
         && (isLearningManager() || isAssignedInstructor(request.resource.data.courseId));
@@ -893,8 +892,8 @@ service cloud.firestore {
         || isEnrolledInCourse(resource.data.courseId);
 
       allow list: if isLearningManager()
-        || (isInstructor() && resource.data.createdBy == request.auth.uid)
-        || (isSignedIn() && isValidId(resource.data.courseId));
+        || isAssignedInstructor(resource.data.courseId)
+        || isEnrolledInCourse(resource.data.courseId);
 
       allow create, update: if isValidId(questionId)
         && (isLearningManager() || isAssignedInstructor(request.resource.data.courseId));
@@ -905,7 +904,7 @@ service cloud.firestore {
     // Strictly confidential answer keys: NEVER readable by learners or public
     match /assessmentAnswerKeys/{questionId} {
       allow get: if isLearningManager() || isAssignedInstructor(resource.data.courseId);
-      allow list: if isLearningManager() || (isInstructor() && isValidId(resource.data.courseId));
+      allow list: if isLearningManager() || isAssignedInstructor(resource.data.courseId);
       allow create, update: if isLearningManager() || isAssignedInstructor(request.resource.data.courseId);
       allow delete: if isLearningManager() || isAssignedInstructor(resource.data.courseId);
     }
@@ -918,7 +917,7 @@ service cloud.firestore {
 
       allow list: if isLearningManager()
         || (isSignedIn() && resource.data.userId == request.auth.uid)
-        || (isInstructor() && isValidId(resource.data.courseId));
+        || isAssignedInstructor(resource.data.courseId);
 
       allow create: if isValidId(attemptId)
         && isActiveAccount()
@@ -936,7 +935,7 @@ service cloud.firestore {
 
       allow list: if isLearningManager()
         || (isSignedIn() && resource.data.userId == request.auth.uid)
-        || (isInstructor() && isValidId(resource.data.courseId));
+        || isAssignedInstructor(resource.data.courseId);
 
       allow create: if isValidId(subId)
         && isActiveAccount()
@@ -956,8 +955,8 @@ service cloud.firestore {
         || isEnrolledInCourse(resource.data.courseId);
 
       allow list: if isLearningManager()
-        || (isInstructor() && resource.data.createdBy == request.auth.uid)
-        || (isSignedIn() && isValidId(resource.data.courseId));
+        || isAssignedInstructor(resource.data.courseId)
+        || isEnrolledInCourse(resource.data.courseId);
 
       allow create, update: if isValidId(sessionId)
         && (isLearningManager() || isAssignedInstructor(request.resource.data.courseId));
@@ -971,8 +970,8 @@ service cloud.firestore {
         || isEnrolledInCourse(resource.data.courseId);
 
       allow list: if isLearningManager()
-        || (isInstructor() && resource.data.createdBy == request.auth.uid)
-        || (isSignedIn() && isValidId(resource.data.courseId));
+        || isAssignedInstructor(resource.data.courseId)
+        || isEnrolledInCourse(resource.data.courseId);
 
       allow create, update: if isLearningManager() || isAssignedInstructor(request.resource.data.courseId);
       allow delete: if isLearningManager();
@@ -991,7 +990,7 @@ service cloud.firestore {
 
       allow list: if isLearningManager()
         || (isSignedIn() && resource.data.userId == request.auth.uid)
-        || (isInstructor() && isValidId(resource.data.courseId));
+        || isAssignedInstructor(resource.data.courseId);
 
       allow create, update: if isLearningManager() || isAssignedInstructor(request.resource.data.courseId);
       allow delete: if isAdmin();
@@ -1003,8 +1002,8 @@ service cloud.firestore {
         || isEnrolledInCourse(resource.data.courseId);
 
       allow list: if isLearningManager()
-        || (isInstructor() && resource.data.authorUid == request.auth.uid)
-        || (isSignedIn() && isValidId(resource.data.courseId));
+        || isAssignedInstructor(resource.data.courseId)
+        || isEnrolledInCourse(resource.data.courseId);
 
       allow create, update, delete: if isLearningManager() || isAssignedInstructor(request.resource.data.courseId);
     }
@@ -1016,7 +1015,7 @@ service cloud.firestore {
 
       allow list: if isLearningManager()
         || (isSignedIn() && resource.data.userId == request.auth.uid)
-        || (isSignedIn() && isGuardian());
+        || (isSignedIn() && isGuardian() && resource.data.guardianId == request.auth.uid);
 
       allow create, update: if isLearningManager();
       allow delete: if isAdmin();

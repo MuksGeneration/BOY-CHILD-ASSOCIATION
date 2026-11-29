@@ -70,6 +70,47 @@ export const CourseWizardModal: React.FC<CourseWizardModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  // Sync/reset fields when modal opens or existingCourse switches
+  useEffect(() => {
+    if (!isOpen) return;
+    setStep(1);
+    setCourseId(existingCourse?.id);
+    setTitle(existingCourse?.title || '');
+    setCategory(existingCourse?.category || categories[0] || 'Solar & Clean Energy');
+    setDescription(existingCourse?.description || '');
+    setThumbnailUrl(existingCourse?.thumbnailUrl || '/images/programme_skills_1794461658653.jpg');
+    setTargetAudience(
+      existingCourse?.targetAudience || 'Boys aged 10–17 (with guardian consent) and young adults 18–35'
+    );
+    setAgeEligibility(existingCourse?.ageEligibility || 'all_5_35');
+    setLevel(existingCourse?.level || 'beginner');
+    setDurationHours(existingCourse?.durationHours || 8);
+    setLearningFormat(existingCourse?.learningFormat || 'blended');
+    setStartDate(existingCourse?.startDate || '2026-12-01');
+    setEndDate(existingCourse?.endDate || '2027-03-31');
+    setEnrolmentCapacity(existingCourse?.enrolmentCapacity || 50);
+    setLearningObjectives(
+      existingCourse?.learningObjectives?.length
+        ? existingCourse.learningObjectives
+        : ['Apply core practical concepts with safeguarding discipline']
+    );
+    setPrerequisites(existingCourse?.prerequisites || []);
+    setNewObjective('');
+    setNewPrereq('');
+    setAutoSaveStatus('');
+    setErrorMsg(null);
+  }, [isOpen, existingCourse?.id]);
+
+  // Escape key dismissal
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   // Debounced auto-save draft whenever valid title + description are edited
   useEffect(() => {
     if (!isOpen) return;
@@ -107,6 +148,8 @@ export const CourseWizardModal: React.FC<CourseWizardModalProps> = ({
     return () => clearTimeout(timer);
   }, [
     isOpen,
+    courseId,
+    actorUid,
     title,
     category,
     description,

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { mockStore } from '../lib/firebase/mockStore';
+import { firebaseService } from '../lib/firebase/firebase';
 import {
   verifyGuardianLinkSchema,
   newsletterSchema,
@@ -39,7 +40,9 @@ function renderWithProviders(ui: React.ReactElement) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
+  mockStore.switchUser('usr_boy_active');
 });
 
 describe('Safeguarding, Consent & Role-Based Invariants', () => {
@@ -318,6 +321,108 @@ describe('Critical Public & Organizational UI Flows', () => {
     expect(screen.getByText(/Publish Starter Data to Firestore/i)).toBeTruthy();
     mockStore.switchUser('usr_boy_active');
   });
+
+  it('shows visual loading spinner and locks interactions inside Admin Console user approval modal while updating', async () => {
+    mockStore.switchUser('usr_admin_kato');
+
+    let resolveUpdate!: () => void;
+    const pendingSpy = vi
+      .spyOn(firebaseService, 'suspendUser')
+      .mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveUpdate = resolve;
+          })
+      );
+
+    renderWithProviders(<AdminConsolePage />);
+
+    // Open Users, RBAC & DPPA tab and click Approve User on a pending user (usr_boy_pending)
+    fireEvent.click(screen.getByRole('button', { name: /Users, RBAC & DPPA/i }));
+    const approveButtons = screen.getAllByRole('button', { name: /^Approve User$/i });
+    expect(approveButtons.length).toBeGreaterThan(0);
+    fireEvent.click(approveButtons[0]);
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.getAttribute('aria-busy')).toBe('false');
+    expect(within(dialog).getByText(/Approve & Activate User Account/i)).toBeTruthy();
+
+    // Confirm approval and verify loading spinner + progress indicator + locked buttons
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Approve User$/i }));
+
+    expect(dialog.getAttribute('aria-busy')).toBe('true');
+    expect(within(dialog).getByRole('status').textContent).toContain('Updating backend record & permissions...');
+    expect(within(dialog).getByRole('button', { name: /Processing\.\.\./i })).toHaveProperty('disabled', true);
+    expect(within(dialog).getByRole('button', { name: /^Cancel$/i })).toHaveProperty('disabled', true);
+    expect(within(dialog).getByRole('button', { name: /Close approval modal/i })).toHaveProperty('disabled', true);
+
+    // Pressing Escape must NOT dismiss modal while backend request is in flight
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeTruthy();
+
+    // Clicking Confirm again does not trigger a duplicate backend call
+    fireEvent.click(within(dialog).getByRole('button', { name: /Processing\.\.\./i }));
+    expect(pendingSpy).toHaveBeenCalledTimes(1);
+
+    // Complete backend update and confirm modal closes + notice displays
+    resolveUpdate();
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    expect(screen.getByText(/approved and active/i)).toBeTruthy();
+  });
+
+  it('keeps Admin Console approval modal open with error alert and re-enables controls if backend fails', async () => {
+    mockStore.switchUser('usr_admin_kato');
+    vi.spyOn(firebaseService, 'reviewMembershipApplication').mockRejectedValueOnce(
+      new Error('Firestore update failed: unavailable')
+    );
+
+    renderWithProviders(<AdminConsolePage />);
+    fireEvent.click(screen.getByRole('button', { name: /Applications & Vetting/i }));
+
+    const approveBtns = screen.getAllByRole('button', { name: /^Approve$/i });
+    fireEvent.click(approveBtns[0]);
+
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /Confirm Approval/i }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByRole('alert').textContent).toContain('Firestore update failed: unavailable');
+    });
+    expect(dialog.getAttribute('aria-busy')).toBe('false');
+    expect(within(dialog).getByRole('button', { name: /^Cancel$/i })).toHaveProperty('disabled', false);
+  });
+
+  it('displays visible error alert on ReportConcernPage when submission fails', async () => {
+    vi.spyOn(firebaseService, 'submitConcernReport').mockRejectedValueOnce(
+      new Error('Database write failed while storing safeguarding report.')
+    );
+
+    renderWithProviders(<ReportConcernPage />);
+    fireEvent.click(screen.getByLabelText(/Submit Anonymously/i));
+    fireEvent.change(screen.getByPlaceholderText(/Describe what happened/i), {
+      target: { value: 'Detailed safety concern reported during after-school sports in Kampala.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Submit Safeguarding Report/i }));
+
+    await waitFor(() => {
+      const alert = screen.getByRole('alert');
+      expect(alert.textContent).toContain('Database write failed while storing safeguarding report.');
+    });
+  });
+
+  it('shows Not yet assigned to a mentorship circle instead of fabricating Kampala Central on DigitalMembershipCard', () => {
+    const unassignedMember = {
+      ...mockStore.users.usr_boy_active,
+      uid: 'usr_unassigned_boy',
+      circleId: undefined,
+    };
+    renderWithProviders(<DigitalMembershipCard user={unassignedMember} />);
+    expect(screen.getByText(/Not yet assigned to a mentorship circle/i)).toBeTruthy();
+    expect(screen.queryByText(/Kampala Central Champions Circle/i)).toBeNull();
+  });
 });
+
 
 

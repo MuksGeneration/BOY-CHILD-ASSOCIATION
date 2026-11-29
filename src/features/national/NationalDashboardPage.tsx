@@ -121,7 +121,9 @@ export const NationalDashboardPage: React.FC = () => {
               {cms.stats.activeBoys}
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
-              Active Directory Sample: {minorCount} Ages 5–17 · {youngAdultCount} Ages 18–35
+              {totalBoysRegistered > 0
+                ? `Active Directory: ${minorCount} Ages 5–17 · ${youngAdultCount} Ages 18–35`
+                : 'Protected district cohorts · Ages 5–17 & 18–35'}
             </div>
           </div>
 

@@ -115,7 +115,7 @@ service firebase.storage {
     // 5. Confidential Safeguarding Case Attachments: ONLY safeguarding-cleared leads & admins
     match /safeguarding/{caseId}/{fileName} {
       allow read: if isSafeguardingLead();
-      allow write: if isSignedIn() && isSafeDocument();
+      allow write: if isSafeguardingLead() && isSafeDocument();
       allow delete: if isAdmin();
     }
 
@@ -135,8 +135,11 @@ service firebase.storage {
     // 7. LMS Course Thumbnails (signed-in read or published course thumbnail metadata)
     match /lms/courses/{courseId}/thumbnails/{fileName} {
       allow read: if isSignedIn() || (resource != null && resource.metadata.cmsStatus == 'published');
-      allow write: if isInstructorOrManager() && isSafeImage();
-      allow delete: if isInstructorOrManager();
+      allow write: if isInstructorOrManager()
+        && isSafeImage()
+        && request.resource.metadata.uploaderUid == request.auth.uid;
+      allow delete: if isLearningManager()
+        || (isInstructorOrManager() && resource != null && resource.metadata.uploaderUid == request.auth.uid);
     }
 
     // 8. Private LMS Course Media Assets (Videos, PDFs, Slides, Audio, Notes, VTT Captions)
@@ -146,7 +149,8 @@ service firebase.storage {
       allow write: if isInstructorOrManager()
         && isSafeLmsCourseMedia()
         && request.resource.metadata.uploaderUid == request.auth.uid;
-      allow delete: if isInstructorOrManager();
+      allow delete: if isLearningManager()
+        || (isInstructorOrManager() && resource != null && resource.metadata.uploaderUid == request.auth.uid);
     }
 
     // 9. Private Learner Assignment Submissions

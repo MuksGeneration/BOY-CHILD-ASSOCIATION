@@ -8,6 +8,7 @@ import { ShieldAlert, PhoneCall, Lock, CheckCircle2, AlertTriangle } from 'lucid
 
 export const ReportConcernPage: React.FC = () => {
   const [submittedRef, setSubmittedRef] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const {
     register,
     handleSubmit,
@@ -29,18 +30,27 @@ export const ReportConcernPage: React.FC = () => {
   const isAnonymous = watch('isAnonymous');
 
   const onSubmit = async (data: ConcernReportInput) => {
-    const res = await firebaseService.submitConcernReport({
-      isAnonymous: data.isAnonymous,
-      reporterName: data.isAnonymous ? undefined : data.reporterName,
-      reporterContact: data.isAnonymous ? undefined : data.reporterContact,
-      boyName: data.boyName,
-      district: data.district,
-      concernCategory: data.concernCategory,
-      urgency: data.urgency,
-      details: data.details,
-    });
-    setSubmittedRef(res.refNumber || res.id);
-    reset();
+    setSubmitError(null);
+    try {
+      const res = await firebaseService.submitConcernReport({
+        isAnonymous: data.isAnonymous,
+        reporterName: data.isAnonymous ? undefined : data.reporterName,
+        reporterContact: data.isAnonymous ? undefined : data.reporterContact,
+        boyName: data.boyName,
+        district: data.district,
+        concernCategory: data.concernCategory,
+        urgency: data.urgency,
+        details: data.details,
+      });
+      setSubmittedRef(res.refNumber || res.id);
+      reset();
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to record your concern right now. If urgent, please call Sauti 116 or CFPU 0800 199 699 immediately.'
+      );
+    }
   };
 
   return (
@@ -85,6 +95,11 @@ export const ReportConcernPage: React.FC = () => {
             </div>
           ) : (
             <form onSubmit={handleSubmit(onSubmit)} className="space-y-4 text-xs">
+              {submitError && (
+                <div role="alert" className="p-3 bg-red-50 border border-red-200 text-[#DC2626] rounded-xl font-medium">
+                  {submitError}
+                </div>
+              )}
               <div className="p-3 bg-[#F4F8FC] border border-blue-100 rounded-xl flex items-center justify-between gap-4">
                 <div className="flex items-center gap-2 text-[#1B365D] font-medium">
                   <Lock className="w-4 h-4 text-[#005A9C]" />

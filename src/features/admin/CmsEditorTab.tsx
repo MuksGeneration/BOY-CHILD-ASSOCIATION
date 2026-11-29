@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { firebaseService } from '../../lib/firebase/firebase';
 import { useAuth } from '../../hooks/useAuth';
 import { usePublicCatalog } from '../../hooks/usePlatformData';
@@ -27,6 +27,20 @@ export const CmsEditorTab: React.FC = () => {
   const [retentionApps, setRetentionApps] = useState(cms.retentionDays.membershipApps);
   const [retentionLogs, setRetentionLogs] = useState(cms.retentionDays.auditLogs);
   const [retentionCasesYears, setRetentionCasesYears] = useState(cms.retentionDays.safeguardingCasesYears);
+
+  useEffect(() => {
+    setHeroHeadline(cms.heroHeadline);
+    setHeroSubheadline(cms.heroSubheadline);
+    setActiveBoys(cms.stats.activeBoys);
+    setVettedMentors(cms.stats.vettedMentors);
+    setDistricts(cms.stats.districts);
+    setPartnerSchools(cms.stats.partnerSchools);
+    setWhatsappNumber(cms.whatsappNumber);
+    setCmsStatus(cms.status);
+    setRetentionApps(cms.retentionDays.membershipApps);
+    setRetentionLogs(cms.retentionDays.auditLogs);
+    setRetentionCasesYears(cms.retentionDays.safeguardingCasesYears);
+  }, [cms.updatedAt]);
 
   const [previewOpen, setPreviewOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');

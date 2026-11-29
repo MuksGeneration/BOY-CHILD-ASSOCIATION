@@ -29,10 +29,27 @@ export const DigitalCertificateCard: React.FC<DigitalCertificateCardProps> = ({
       .catch(() => setQrDataUrl(''));
   }, [verifyUrl]);
 
+  const escapeHtml = (value: string): string =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
   const handleDownloadHtml = () => {
+    const safeCertNo = escapeHtml(certificate.certificateNumber);
+    const safeRecipient = escapeHtml(certificate.learnerDisplayName);
+    const safeCourse = escapeHtml(certificate.courseTitle);
+    const safeDate = escapeHtml(certificate.completionDate);
+    const safeInstructor = escapeHtml(certificate.instructorSignatory);
+    const safeManager = escapeHtml(certificate.learningManagerSignatory);
+    const safeRevokeReason = escapeHtml(certificate.revokedReason || 'Revoked by administrator');
+    const safeVerifyUrl = escapeHtml(verifyUrl);
+
     const html = `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>${certificate.certificateNumber} — BCA Uganda Certificate</title>
+<head><meta charset="utf-8"><title>${safeCertNo} — BCA Uganda Certificate</title>
 <style>body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;padding:32px;color:#1e293b}
 .cert{max-width:780px;margin:auto;background:#fff;border:6px double #1b365d;padding:40px;border-radius:12px}
 .kicker{color:#005a9c;font-weight:700;font-size:12px;letter-spacing:2px;text-transform:uppercase}
@@ -44,16 +61,16 @@ h1{color:#1b365d;font-size:28px;margin:8px 0 4px}
 <div class="cert">
 <div class="kicker">Boy Child Association (BCA) Uganda · Standing Up As A Man</div>
 <h1>Certificate of Online Skilling Completion</h1>
-${certificate.status === 'revoked' ? `<p style="color:#dc2626;font-weight:700">REVOKED CERTIFICATE: ${certificate.revokedReason || 'Revoked by administrator'}</p>` : ''}
+${certificate.status === 'revoked' ? `<p style="color:#dc2626;font-weight:700">REVOKED CERTIFICATE: ${safeRevokeReason}</p>` : ''}
 <p>This certifies that</p>
-<div class="recipient">${certificate.learnerDisplayName}</div>
+<div class="recipient">${safeRecipient}</div>
 <p>has successfully completed all required modules and assessments for:</p>
-<h2>${certificate.courseTitle}</h2>
+<h2>${safeCourse}</h2>
 <div class="meta">
-  <div><strong>Certificate ID:</strong> ${certificate.certificateNumber}<br/><strong>Date:</strong> ${certificate.completionDate}</div>
-  <div><strong>Lead Instructor:</strong> ${certificate.instructorSignatory}<br/><strong>Learning Manager:</strong> ${certificate.learningManagerSignatory}</div>
+  <div><strong>Certificate ID:</strong> ${safeCertNo}<br/><strong>Date:</strong> ${safeDate}</div>
+  <div><strong>Lead Instructor:</strong> ${safeInstructor}<br/><strong>Learning Manager:</strong> ${safeManager}</div>
 </div>
-<p style="margin-top:24px;font-size:11px;color:#64748b">Verify authenticity online: ${verifyUrl}</p>
+<p style="margin-top:24px;font-size:11px;color:#64748b">Verify authenticity online: ${safeVerifyUrl}</p>
 </div>
 </body>
 </html>`;
@@ -116,7 +133,7 @@ ${certificate.status === 'revoked' ? `<p style="color:#dc2626;font-weight:700">R
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-6">
           <div className="flex items-center gap-3">
             <img
-              src="/assets/aistudio/Screenshot_20260801_081145_WhatsApp__1__8a50926e.jpg"
+              src="/logo.png"
               alt="BCA Uganda Crest"
               className="w-12 h-12 rounded-full object-contain border border-slate-200 bg-white"
             />

@@ -193,7 +193,7 @@ export const JoinPage: React.FC = () => {
       setSuccessData({
         role: 'guardian',
         name: data.fullName,
-        status: 'active',
+        status: user || isDemoModeEnabled ? 'active' : 'pending_verification_inquiry',
       });
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Unable to register guardian profile.');
@@ -1030,7 +1030,19 @@ export const JoinPage: React.FC = () => {
                     <input
                       type="file"
                       accept="application/pdf,image/jpeg,image/png,image/webp"
-                      onChange={(e) => setMentorDocFile(e.target.files?.[0] || null)}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] || null;
+                        if (file) {
+                          const check = validateDocumentFile(file);
+                          if (!check.valid) {
+                            setSubmitError(check.error || 'Invalid verification document format or size.');
+                            e.target.value = '';
+                            return;
+                          }
+                          setSubmitError(null);
+                        }
+                        setMentorDocFile(file);
+                      }}
                       className="hidden"
                     />
                   </label>
@@ -1199,7 +1211,19 @@ export const JoinPage: React.FC = () => {
                     <input
                       type="file"
                       accept="application/pdf,image/jpeg,image/png,image/webp"
-                      onChange={(e) => setPartnerDocFile(e.target.files?.[0] || null)}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] || null;
+                        if (file) {
+                          const check = validateDocumentFile(file);
+                          if (!check.valid) {
+                            setSubmitError(check.error || 'Invalid registration document format or size.');
+                            e.target.value = '';
+                            return;
+                          }
+                          setSubmitError(null);
+                        }
+                        setPartnerDocFile(file);
+                      }}
                       className="hidden"
                     />
                   </label>

@@ -4,7 +4,7 @@ import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { onCall, onRequest, HttpsError, CallableRequest } from 'firebase-functions/v2/https';
 import { defineSecret } from 'firebase-functions/params';
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHmac, timingSafeEqual, randomInt, randomBytes } from 'crypto';
 import { z } from 'zod';
 
 initializeApp();
@@ -85,9 +85,9 @@ async function getCallerContext(request: CallableRequest) {
 
 function generateMembershipNumber(uid: string): { membershipNumber: string; qrToken: string } {
   const suffix = uid.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(-4).padStart(4, '0');
-  const rand = Math.floor(100 + Math.random() * 900);
+  const rand = randomInt(100, 1000);
   const membershipNumber = `BCA-UG-${new Date().getFullYear()}-${suffix}${rand}`.slice(0, 18);
-  const qrToken = `QR-${Math.random().toString(36).substring(2, 10).toUpperCase()}`;
+  const qrToken = `QR-${randomBytes(5).toString('hex').toUpperCase()}`;
   return { membershipNumber, qrToken };
 }
 
@@ -279,7 +279,7 @@ export const requestGuardianLink = onCall(async (request) => {
     throw new HttpsError('not-found', 'No member record found matching that identifier.');
   }
   const boyDoc = boyQuery.docs[0].data();
-  const verificationCode = `BCA-${Math.floor(100000 + Math.random() * 900000)}`;
+  const verificationCode = `BCA-${randomInt(100000, 1000000)}`;
   const linkId = `${caller.uid}_${boyDoc.uid}`;
 
   await db.collection('guardianLinks').doc(linkId).set({
@@ -808,7 +808,7 @@ export const submitConcernReport = onCall(async (request) => {
   if (!parsed.success) throw new HttpsError('invalid-argument', parsed.error.issues[0]?.message || 'Invalid concern report.');
 
   const d = parsed.data;
-  const refNumber = `BCA-SG-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const refNumber = `BCA-SG-${new Date().getFullYear()}-${randomInt(1000, 10000)}`;
   const reportRef = db.collection('concernReports').doc();
   const caseRef = db.collection('safeguardingCases').doc();
 
@@ -1218,7 +1218,7 @@ export const registerForEvent = onCall(async (request) => {
   if (!parsed.success) throw new HttpsError('invalid-argument', 'Valid event registration details required.');
 
   const { eventId, attendeeName, attendeeEmail, district } = parsed.data;
-  const confirmationCode = `BCA-EVT-${Math.floor(1000 + Math.random() * 9000)}`;
+  const confirmationCode = `BCA-EVT-${randomInt(1000, 10000)}`;
   const regRef = db.collection('eventRegistrations').doc();
 
   await db.runTransaction(async (tx) => {
@@ -1504,14 +1504,17 @@ async function assertCourseInstructorOrManager(caller: Awaited<ReturnType<typeof
 }
 
 async function recalculateCourseProgressAndIssue(courseId: string, userId: string) {
-  const [lessonsSnap, progressSnap, enrollSnap, courseSnap, userSnap] = await Promise.all([
+  const [lessonsSnap, progressSnap, enrollSnap, courseSnap, userSnap, assessmentsSnap, attemptsSnap, submissionsSnap] = await Promise.all([
     db.collection('courseLessons').where('courseId', '==', courseId).where('status', '==', 'published').get(),
     db.collection('lessonProgress').where('courseId', '==', courseId).where('userId', '==', userId).get(),
     db.collection('courseEnrollments').doc(`${courseId}_${userId}`).get(),
     db.collection('courses').doc(courseId).get(),
     db.collection('users').doc(userId).get(),
+    db.collection('assessments').where('courseId', '==', courseId).where('status', '==', 'published').get(),
+    db.collection('assessmentAttempts').where('courseId', '==', courseId).where('userId', '==', userId).get(),
+    db.collection('assignmentSubmissions').where('courseId', '==', courseId).where('userId', '==', userId).get(),
   ]);
-  if (!enrollSnap.exists) return { progressPercent: 0 };
+  if (!enrollSnap.exists) return { progressPercent: 0, completedCount: 0, totalCount: 0, allAssessmentsPassed: false };
 
   const requiredLessons = lessonsSnap.docs.filter((d) => d.data().isRequired !== false);
   const targetLessons = requiredLessons.length > 0 ? requiredLessons : lessonsSnap.docs;
@@ -1523,30 +1526,51 @@ async function recalculateCourseProgressAndIssue(courseId: string, userId: strin
   );
   const progressPercent = totalCount === 0 ? 0 : Math.min(100, Math.round((completedCount / totalCount) * 100));
 
+  const requiredAssessments = assessmentsSnap.docs.filter(
+    (d) => d.data().isRequired !== false && d.data().assessmentType !== 'pre_course'
+  );
+  const allAssessmentsPassed = requiredAssessments.every((aDoc) => {
+    const a = aDoc.data();
+    const passMark = Number(a.passMarkPercent ?? 70);
+    if (a.assessmentType === 'written_assignment' || a.assessmentType === 'file_assignment') {
+      return submissionsSnap.docs.some((sDoc) => {
+        const s = sDoc.data();
+        return s.assessmentId === aDoc.id && s.status === 'graded' && Number(s.scorePercent ?? 0) >= passMark;
+      });
+    }
+    return attemptsSnap.docs.some((attDoc) => {
+      const att = attDoc.data();
+      return att.assessmentId === aDoc.id && att.passed === true;
+    });
+  });
+
+  const isCourseCompleted = progressPercent === 100 && allAssessmentsPassed;
+
   const updatePayload: Record<string, unknown> = {
     progressPercent,
     completedLessonsCount: completedCount,
     totalLessonsCount: totalCount,
     learningMinutes: totalMinutes,
+    allAssessmentsPassed,
     updatedAt: FieldValue.serverTimestamp(),
   };
 
-  if (progressPercent === 100 && enrollSnap.data()?.status !== 'completed') {
+  if (isCourseCompleted && enrollSnap.data()?.status !== 'completed') {
     updatePayload.status = 'completed';
     updatePayload.completedAt = new Date().toISOString();
   }
   await enrollSnap.ref.update(updatePayload);
 
-  if (progressPercent === 100) {
+  if (isCourseCompleted) {
     const existingCert = await db.collection('certificates').doc(`${courseId}_${userId}`).get();
     if (!existingCert.exists && courseSnap.exists && userSnap.exists) {
       const courseData = courseSnap.data()!;
       const userData = userSnap.data()!;
       const isMinor = userData.ageCategory === 'child_5_17' || Number(userData.calculatedAge || 18) < 18;
       const year = new Date().getFullYear();
-      const rand = Math.floor(1000 + Math.random() * 9000);
+      const rand = randomInt(1000, 10000);
       const certificateNumber = `BCA-CERT-${year}-${rand}`;
-      const qrToken = `CERTQR-${Math.random().toString(36).substring(2, 10).toUpperCase()}`;
+      const qrToken = `CERTQR-${randomBytes(5).toString('hex').toUpperCase()}`;
       const completionDate = new Date().toISOString().slice(0, 10);
       const learnerDisplayName = maskDisplayNameForMinorCertificate(userData.fullName || 'BCA Learner', isMinor);
       const instructorSignatory = Array.isArray(courseData.instructorNames) && courseData.instructorNames[0]
@@ -1593,8 +1617,66 @@ async function recalculateCourseProgressAndIssue(courseId: string, userId: strin
     }
   }
 
-  return { progressPercent, completedCount, totalCount };
+  return { progressPercent, completedCount, totalCount, allAssessmentsPassed };
 }
+
+// 30b. saveLessonProgress (Server-authoritative lesson watch/completion update)
+export const saveLessonProgress = onCall(async (request) => {
+  const caller = await getCallerContext(request);
+  const schema = z.object({
+    courseId: z.string().min(1).max(128),
+    moduleId: z.string().min(1).max(128),
+    lessonId: z.string().min(1).max(128),
+    completed: z.boolean().optional(),
+    lastPositionSeconds: z.number().min(0).max(86400).optional(),
+    watchedSecondsDelta: z.number().min(0).max(600).optional(),
+    playbackSpeed: z.number().min(0.25).max(4).optional(),
+  });
+  const parsed = schema.safeParse(request.data);
+  if (!parsed.success) {
+    throw new HttpsError('invalid-argument', 'Valid lesson progress payload is required.');
+  }
+
+  const d = parsed.data;
+  const enrollSnap = await db.collection('courseEnrollments').doc(`${d.courseId}_${caller.uid}`).get();
+  if (
+    !enrollSnap.exists ||
+    !['approved', 'enrolled', 'completed'].includes(String(enrollSnap.data()?.status || ''))
+  ) {
+    throw new HttpsError('permission-denied', 'Active course enrolment is required to save lesson progress.');
+  }
+
+  const progressId = `${d.lessonId}_${caller.uid}`;
+  const progressRef = db.collection('lessonProgress').doc(progressId);
+  await db.runTransaction(async (tx) => {
+    const existing = await tx.get(progressRef);
+    const prevData = existing.data() || {};
+    const prevWatched = Number(prevData.watchedSeconds || 0);
+    const delta = Math.max(0, Math.round(d.watchedSecondsDelta || 0));
+    const nextCompleted = Boolean(prevData.completed) || Boolean(d.completed);
+    tx.set(
+      progressRef,
+      {
+        id: progressId,
+        courseId: d.courseId,
+        moduleId: d.moduleId,
+        lessonId: d.lessonId,
+        userId: caller.uid,
+        completed: nextCompleted,
+        lastPositionSeconds: Math.max(
+          0,
+          Math.round(d.lastPositionSeconds ?? Number(prevData.lastPositionSeconds || 0))
+        ),
+        watchedSeconds: prevWatched + delta,
+        playbackSpeed: d.playbackSpeed ?? Number(prevData.playbackSpeed || 1),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+  });
+
+  return await recalculateCourseProgressAndIssue(d.courseId, caller.uid);
+});
 
 // 31. connectZoomConfiguration
 export const connectZoomConfiguration = onCall(
@@ -2134,7 +2216,9 @@ export const processZoomWebhook = onRequest(
       const mQuery = await db.collection('zoomMeetings').where('zoomMeetingId', '==', zoomId).limit(1).get();
       if (!mQuery.empty) {
         const mDoc = mQuery.docs[0];
-        const sessionId = mDoc.data().sessionId as string;
+        const mData = mDoc.data();
+        const sessionId = mData.sessionId as string;
+        const courseId = (mData.courseId as string) || '';
         if (body.event === 'meeting.started') {
           await mDoc.ref.update({ status: 'started', updatedAt: FieldValue.serverTimestamp() });
           await db.collection('courseSessions').doc(sessionId).update({ status: 'live', updatedAt: FieldValue.serverTimestamp() });
@@ -2144,6 +2228,55 @@ export const processZoomWebhook = onRequest(
         } else if (body.event === 'meeting.deleted') {
           await mDoc.ref.update({ status: 'cancelled', updatedAt: FieldValue.serverTimestamp() });
           await db.collection('courseSessions').doc(sessionId).update({ status: 'cancelled', updatedAt: FieldValue.serverTimestamp() });
+        } else if (
+          (body.event === 'meeting.participant_joined' || body.event === 'meeting.participant_left') &&
+          sessionId &&
+          courseId
+        ) {
+          const participant = body.payload?.object?.participant;
+          const pEmail = typeof participant?.email === 'string' ? participant.email.trim().toLowerCase() : '';
+          const pName = typeof participant?.user_name === 'string' ? sanitize(participant.user_name) : '';
+          let matchedUid = '';
+          let matchedLearnerName = pName || 'BCA Learner';
+
+          if (pEmail) {
+            const uSnap = await db.collection('users').where('email', '==', pEmail).limit(1).get();
+            if (!uSnap.empty) {
+              matchedUid = uSnap.docs[0].id;
+              matchedLearnerName = String(uSnap.docs[0].data().fullName || matchedLearnerName);
+            }
+          }
+          if (!matchedUid && pName) {
+            const enrollsSnap = await db.collection('courseEnrollments').where('courseId', '==', courseId).get();
+            const normalizedTarget = pName.toLowerCase();
+            const matchedEnroll = enrollsSnap.docs.find(
+              (ed) => String(ed.data().learnerName || '').trim().toLowerCase() === normalizedTarget
+            );
+            if (matchedEnroll) {
+              matchedUid = String(matchedEnroll.data().userId || '');
+              matchedLearnerName = String(matchedEnroll.data().learnerName || matchedLearnerName);
+            }
+          }
+
+          if (matchedUid) {
+            const attId = `${sessionId}_${matchedUid}`;
+            await db.collection('sessionAttendance').doc(attId).set(
+              {
+                id: attId,
+                sessionId,
+                courseId,
+                userId: matchedUid,
+                learnerName: matchedLearnerName,
+                status: 'present',
+                markedBy: 'zoom_webhook',
+                markedByName: 'Zoom Attendance Sync',
+                notes: body.event === 'meeting.participant_joined' ? 'Joined live Zoom session' : 'Left live Zoom session',
+                recordedAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+              { merge: true }
+            );
+          }
         }
       }
     }
@@ -2673,8 +2806,8 @@ export const issueCourseCertificate = onCall(async (request) => {
   const courseData = courseSnap.data()!;
   const userData = userSnap.data()!;
   const isMinor = userData.ageCategory === 'child_5_17' || Number(userData.calculatedAge || 18) < 18;
-  const certificateNumber = `BCA-CERT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-  const qrToken = `CERTQR-${Math.random().toString(36).substring(2, 10).toUpperCase()}`;
+  const certificateNumber = `BCA-CERT-${new Date().getFullYear()}-${randomInt(1000, 10000)}`;
+  const qrToken = `CERTQR-${randomBytes(5).toString('hex').toUpperCase()}`;
   const completionDate = new Date().toISOString().slice(0, 10);
   const learnerDisplayName = maskDisplayNameForMinorCertificate(userData.fullName || 'BCA Learner', isMinor);
   const instructorSignatory = Array.isArray(courseData.instructorNames) && courseData.instructorNames[0]

@@ -15,23 +15,52 @@ import { initializeAppCheck, ReCaptchaEnterpriseProvider, AppCheck } from 'fireb
 import { getAnalytics, isSupported as isAnalyticsSupported, Analytics } from 'firebase/analytics';
 import appletConfig from '../../../firebase-applet-config.json';
 
+const FIRESTORE_DATABASE_ID_REGEX = /^(?:\(default\)|[a-z][a-z0-9-]{2,62}[a-z0-9])$/;
+
+export function isValidFirestoreDatabaseId(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes('://') || trimmed.includes('firebaseio.com') || trimmed.includes('/')) {
+    return false;
+  }
+  return FIRESTORE_DATABASE_ID_REGEX.test(trimmed);
+}
+
+export function resolveFirestoreDatabaseId(envValue?: string, appletValue?: string): string {
+  const cleanEnv = (envValue || '').trim();
+  if (isValidFirestoreDatabaseId(cleanEnv)) {
+    return cleanEnv;
+  }
+  const cleanApplet = (appletValue || '').trim();
+  if (isValidFirestoreDatabaseId(cleanApplet)) {
+    return cleanApplet;
+  }
+  return '(default)';
+}
+
+function pickConfigValue(envValue: string | undefined, appletValue: string | undefined, blocked: string[] = []): string {
+  const cleanEnv = (envValue || '').trim();
+  if (cleanEnv && !blocked.includes(cleanEnv) && cleanEnv !== 'undefined' && cleanEnv !== 'null') {
+    return cleanEnv;
+  }
+  return (appletValue || '').trim();
+}
+
 export const firebaseConfig = {
-  apiKey: (import.meta.env.VITE_FIREBASE_API_KEY || appletConfig.apiKey || '').trim(),
-  authDomain: (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || appletConfig.authDomain || '').trim(),
-  projectId: (import.meta.env.VITE_FIREBASE_PROJECT_ID || appletConfig.projectId || '').trim(),
-  storageBucket: (import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || appletConfig.storageBucket || '').trim(),
-  messagingSenderId: (
-    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
-    appletConfig.messagingSenderId ||
-    ''
-  ).trim(),
-  appId: (import.meta.env.VITE_FIREBASE_APP_ID || appletConfig.appId || '').trim(),
-  measurementId: (import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || appletConfig.measurementId || '').trim(),
-  firestoreDatabaseId: (
-    import.meta.env.VITE_FIREBASE_DATABASE_ID ||
-    appletConfig.firestoreDatabaseId ||
-    '(default)'
-  ).trim(),
+  apiKey: pickConfigValue(import.meta.env.VITE_FIREBASE_API_KEY, appletConfig.apiKey, ['MY_FIREBASE_API_KEY']),
+  authDomain: pickConfigValue(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN, appletConfig.authDomain),
+  projectId: pickConfigValue(import.meta.env.VITE_FIREBASE_PROJECT_ID, appletConfig.projectId, ['remixed-project-id']),
+  storageBucket: pickConfigValue(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET, appletConfig.storageBucket),
+  messagingSenderId: pickConfigValue(
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    appletConfig.messagingSenderId
+  ),
+  appId: pickConfigValue(import.meta.env.VITE_FIREBASE_APP_ID, appletConfig.appId),
+  measurementId: pickConfigValue(import.meta.env.VITE_FIREBASE_MEASUREMENT_ID, appletConfig.measurementId),
+  firestoreDatabaseId: resolveFirestoreDatabaseId(
+    import.meta.env.VITE_FIREBASE_DATABASE_ID,
+    appletConfig.firestoreDatabaseId
+  ),
 };
 
 export interface FirebaseConfigValidation {
@@ -58,8 +87,8 @@ export function validateFirebaseConfig(cfg = firebaseConfig): FirebaseConfigVali
   if (!cfg.appId) {
     issues.push('Missing Firebase appId.');
   }
-  if (!cfg.firestoreDatabaseId) {
-    issues.push('Missing Firestore databaseId.');
+  if (!isValidFirestoreDatabaseId(cfg.firestoreDatabaseId || '')) {
+    issues.push('Invalid Firestore databaseId (expected a Cloud Firestore database ID, not a URL).');
   }
   return {
     valid: issues.length === 0,
@@ -90,12 +119,12 @@ let emulatorConnected = false;
 function initFirestoreSingleton(firebaseApp: FirebaseApp, databaseId: string): Firestore {
   const targetDbId = databaseId && databaseId !== '(default)' ? databaseId : undefined;
   try {
-    // experimentalAutoDetectLongPolling prevents silent "client is offline" errors
-    // when WebChannel HTTP/2 streaming is blocked in iframes, proxies, or mobile networks.
+    // experimentalForceLongPolling avoids WebChannel HTTP/2 streaming stalls that cause
+    // "Failed to get document because the client is offline" in iframes, proxies, and mobile networks.
     return initializeFirestore(
       firebaseApp,
       {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
       },
       targetDbId
     );

@@ -126,7 +126,7 @@ export const Navbar: React.FC = () => {
           {/* Zone 1: Brand Wordmark */}
           <Link to="/" className="flex items-center gap-2.5 shrink-0 whitespace-nowrap">
             <img
-              src="/assets/aistudio/Screenshot_20260801_081145_WhatsApp__1__8a50926e.jpg"
+              src="/logo.png"
               alt="Boy Child Association Official Logo"
               className="w-9 h-9 object-contain rounded-full bg-white border border-slate-200 shrink-0"
             />

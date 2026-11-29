@@ -438,22 +438,74 @@ export const signInSchema = z.object({
 
 export type SignInInput = z.infer<typeof signInSchema>;
 
+export function calculateAgeFromDob(dob: string): number {
+  const birth = new Date(dob);
+  if (Number.isNaN(birth.getTime())) return -1;
+  const today = new Date();
+  let age = today.getFullYear() - birth.getFullYear();
+  const m = today.getMonth() - birth.getMonth();
+  if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) {
+    age--;
+  }
+  return age;
+}
+
 /**
- * Auth Sign Up Schema
+ * Auth Sign Up Schema (Safeguarding-enforced Date of Birth & Minor Guardian Gate)
  */
 export const signUpSchema = z
   .object({
     fullName: fullNameSchema,
     email: emailSchema,
+    dateOfBirth: z.string().min(4, { message: 'Date of birth is required.' }),
+    guardianName: z.string().optional(),
+    guardianPhone: z.string().optional(),
     password: passwordSchema,
     confirmPassword: z.string(),
     agreeToTerms: z.boolean().refine((v) => v === true, {
       message: 'You must agree to the Terms of Service & Privacy Policy.'
     })
   })
-  .refine((data) => data.password === data.confirmPassword, {
-    path: ['confirmPassword'],
-    message: 'Passwords do not match.'
+  .superRefine((data, ctx) => {
+    if (data.password !== data.confirmPassword) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['confirmPassword'],
+        message: 'Passwords do not match.'
+      });
+    }
+    const age = calculateAgeFromDob(data.dateOfBirth);
+    if (age < 5 || age > 100) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['dateOfBirth'],
+        message: 'Please enter a valid date of birth (ages 5–100).'
+      });
+      return;
+    }
+    if (age < 18) {
+      if (!data.guardianName || sanitizeString(data.guardianName).length < 2) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['guardianName'],
+          message: 'Parent or guardian full name is required for members under 18.'
+        });
+      } else if (!fullNameSchema.safeParse(data.guardianName).success) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['guardianName'],
+          message: 'Please enter a valid parent or guardian name.'
+        });
+      }
+      const gPhone = normaliseUgandanPhone(data.guardianPhone || '');
+      if (!gPhone.valid) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['guardianPhone'],
+          message: gPhone.error || 'Guardian Uganda phone number is required for under-18 registration.'
+        });
+      }
+    }
   });
 
 export type SignUpInput = z.infer<typeof signUpSchema>;

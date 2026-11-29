@@ -41,7 +41,7 @@ export const MemberHubPage: React.FC = () => {
   const [concernModalOpen, setConcernModalOpen] = useState(false);
 
   const circles = firebaseService.getCircles();
-  const userCircle = circles.find((c) => c.id === user?.circleId) || circles[0];
+  const userCircle = user?.circleId ? circles.find((c) => c.id === user.circleId) : undefined;
   const sessions = firebaseService.getSessions(userCircle?.id);
   const goals = firebaseService.getGoals(user?.uid || '');
   const questions = firebaseService.getQuestions(userCircle?.id);
@@ -81,6 +81,15 @@ export const MemberHubPage: React.FC = () => {
     setProfileTown(user?.town || '');
     setProfileSchool(user?.schoolOrOccupation || '');
   }, [user?.uid, user?.district, user?.town, user?.schoolOrOccupation]);
+
+  useEffect(() => {
+    if (!showGoalModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowGoalModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showGoalModal]);
 
   // Avatar Upload State
   const [avatarUploading, setAvatarUploading] = useState(false);
@@ -238,7 +247,7 @@ export const MemberHubPage: React.FC = () => {
         <div className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <img
-              src={user?.avatarUrl || '/assets/aistudio/Screenshot_20260801_081145_WhatsApp__1__8a50926e.jpg'}
+              src={user?.avatarUrl || '/logo.png'}
               alt={user?.avatarUrl ? `${user.fullName} profile photo` : 'Boy Child Association Official Logo'}
               className="w-14 h-14 object-cover rounded-full shadow-sm bg-white border border-slate-200 shrink-0 hidden sm:block"
               referrerPolicy="no-referrer"
@@ -403,28 +412,37 @@ export const MemberHubPage: React.FC = () => {
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    <div>
-                      <h3 className="font-heading text-xl font-bold text-[#1B365D]">{userCircle.name}</h3>
-                      <p className="text-xs text-slate-600 mt-0.5">
-                        {userCircle.locationName} · {userCircle.meetingTime}
-                      </p>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 bg-[#F4F8FC] rounded-xl border border-blue-100 text-xs text-slate-700">
-                      <div>
-                        <span className="text-[10px] uppercase font-bold text-slate-400 block">Lead Mentor</span>
-                        <span className="font-semibold text-[#1B365D]">{userCircle.leadMentorName}</span>
+                    {!userCircle ? (
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                        <strong className="text-[#1B365D] block mb-1">Not yet assigned to a mentorship circle</strong>
+                        <span>Your chapter coordinator will place you into an age-appropriate local circle once onboarding verification completes.</span>
                       </div>
-                      <div>
-                        <span className="text-[10px] uppercase font-bold text-slate-400 block">Safeguarding Lead</span>
-                        <span className="font-semibold text-[#1B365D]">{userCircle.safeguardingLeadName}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] uppercase font-bold text-slate-400 block">Cohort Size</span>
-                        <span className="font-semibold text-[#1B365D] tabular-nums">
-                          {userCircle.activeMembersCount} / {userCircle.maxMembers} Boys
-                        </span>
-                      </div>
-                    </div>
+                    ) : (
+                      <>
+                        <div>
+                          <h3 className="font-heading text-xl font-bold text-[#1B365D]">{userCircle.name}</h3>
+                          <p className="text-xs text-slate-600 mt-0.5">
+                            {userCircle.locationName} · {userCircle.meetingTime}
+                          </p>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 bg-[#F4F8FC] rounded-xl border border-blue-100 text-xs text-slate-700">
+                          <div>
+                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Lead Mentor</span>
+                            <span className="font-semibold text-[#1B365D]">{userCircle.leadMentorName}</span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Safeguarding Lead</span>
+                            <span className="font-semibold text-[#1B365D]">{userCircle.safeguardingLeadName}</span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Cohort Size</span>
+                            <span className="font-semibold text-[#1B365D] tabular-nums">
+                              {userCircle.activeMembersCount} / {userCircle.maxMembers} Boys
+                            </span>
+                          </div>
+                        </div>
+                      </>
+                    )}
 
                     <div className="p-3.5 bg-emerald-50 rounded-xl border border-emerald-200 text-xs text-emerald-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div>
@@ -787,7 +805,7 @@ export const MemberHubPage: React.FC = () => {
               <div className="p-4 rounded-xl bg-[#F4F8FC] border border-blue-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <img
-                    src={user?.avatarUrl || '/assets/aistudio/Screenshot_20260801_081145_WhatsApp__1__8a50926e.jpg'}
+                    src={user?.avatarUrl || '/logo.png'}
                     alt="Profile avatar preview"
                     className="w-12 h-12 rounded-full object-cover border border-slate-200 bg-white shrink-0"
                     referrerPolicy="no-referrer"
@@ -924,9 +942,14 @@ export const MemberHubPage: React.FC = () => {
 
         {/* New Goal Modal */}
         {showGoalModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="goal-modal-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          >
             <div className="w-full max-w-md bg-white rounded-2xl p-6 shadow-2xl">
-              <h3 className="font-heading text-lg font-bold text-[#1B365D] mb-3">
+              <h3 id="goal-modal-title" className="font-heading text-lg font-bold text-[#1B365D] mb-3">
                 Create a Personal Growth Goal
               </h3>
               <form onSubmit={handleAddGoal} className="space-y-3.5">

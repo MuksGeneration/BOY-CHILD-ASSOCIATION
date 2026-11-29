@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { concernReportSchema, ConcernReportInput } from '../../lib/validation/schemas';
@@ -14,6 +14,7 @@ interface SafeguardingConcernModalProps {
 export const SafeguardingConcernModal: React.FC<SafeguardingConcernModalProps> = ({ isOpen, onClose }) => {
   const [submitted, setSubmitted] = useState(false);
   const [reportId, setReportId] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const {
     register,
@@ -36,9 +37,27 @@ export const SafeguardingConcernModal: React.FC<SafeguardingConcernModalProps> =
   const isAnonymous = watch('isAnonymous');
   const detailsValue = watch('details') || '';
 
+  const handleClose = () => {
+    setSubmitted(false);
+    setReportId(null);
+    setSubmitError(null);
+    reset();
+    onClose();
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') handleClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const onSubmit = async (data: ConcernReportInput) => {
+    setSubmitError(null);
     try {
       const res = await firebaseService.submitConcernReport({
         isAnonymous: data.isAnonymous,
@@ -54,15 +73,12 @@ export const SafeguardingConcernModal: React.FC<SafeguardingConcernModalProps> =
       setSubmitted(true);
       reset();
     } catch (err) {
-      console.error('Failed to submit safeguarding concern:', err);
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to submit confidential report right now. If urgent, please call Sauti 116 or 0800 199 699 immediately.'
+      );
     }
-  };
-
-  const handleClose = () => {
-    setSubmitted(false);
-    setReportId(null);
-    reset();
-    onClose();
   };
 
   return (
@@ -123,6 +139,11 @@ export const SafeguardingConcernModal: React.FC<SafeguardingConcernModalProps> =
             </div>
           ) : (
             <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+              {submitError && (
+                <div role="alert" className="p-3 bg-red-50 border border-red-200 text-[#DC2626] rounded-xl text-xs font-medium">
+                  {submitError}
+                </div>
+              )}
               <div className="flex items-center justify-between p-3 bg-[#F4F8FC] border border-blue-100 rounded-xl">
                 <div className="flex items-center gap-2 text-xs text-[#1B365D] font-medium">
                   <Lock className="w-4 h-4 text-[#005A9C]" />

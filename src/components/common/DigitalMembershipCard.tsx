@@ -65,7 +65,7 @@ export const DigitalMembershipCard: React.FC<DigitalMembershipCardProps> = ({ us
           <div className="flex items-center justify-between gap-3 border-b border-white/15 pb-3">
             <div className="flex items-center gap-3">
               <img
-                src="/assets/aistudio/Screenshot_20260801_081145_WhatsApp__1__8a50926e.jpg"
+                src="/logo.png"
                 alt="Boy Child Association Official Logo"
                 className="w-10 h-10 object-contain rounded-full bg-white p-0.5 shrink-0"
               />
@@ -104,7 +104,7 @@ export const DigitalMembershipCard: React.FC<DigitalMembershipCardProps> = ({ us
             <div>
               <span className="text-[10px] uppercase tracking-wider text-slate-300 block">Assigned Circle</span>
               <span className="font-semibold text-white">
-                {circleName || 'Kampala Central Champions Circle'}
+                {circleName || 'Not yet assigned to a mentorship circle'}
               </span>
             </div>
           </div>

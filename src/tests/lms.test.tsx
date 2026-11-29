@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent } from '@testing-library/react';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { mockStore } from '../lib/firebase/mockStore';
+import { firebaseService } from '../lib/firebase/firebase';
 import {
   lmsCourseSchema,
   lmsZoomSessionSchema,
@@ -16,6 +17,8 @@ import { LmsLearningDashboardPage } from '../features/lms/LmsLearningDashboardPa
 import { InstructorStudioPage } from '../features/lms/InstructorStudioPage';
 import { LearningManagerPage } from '../features/lms/LearningManagerPage';
 import { VerifyCertificatePage } from '../features/lms/VerifyCertificatePage';
+import { LessonMediaPlayer } from '../components/lms/LessonMediaPlayer';
+import { DigitalCertificateCard } from '../components/lms/DigitalCertificateCard';
 
 function renderWithProviders(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -298,4 +301,103 @@ describe('BCA Online Skilling LMS UI Smoke Tests', () => {
     fireEvent.click(screen.getByRole('button', { name: /Verify Credential/i }));
     expect(await screen.findByText(/Samuel Kiggundu/)).toBeTruthy();
   });
+
+  it('throttles LessonMediaPlayer progress writes to once per 15-second bucket', async () => {
+    const onSaveProgress = vi.fn();
+    vi.spyOn(firebaseService, 'getAuthorizedMediaUrl').mockResolvedValue({
+      url: 'https://example.com/solar-intro.mp4',
+      mimeType: 'video/mp4',
+      storagePath: 'lms/courses/c1/modules/m1/solar-intro.mp4',
+    });
+    const sampleLesson = {
+      ...mockStore.courseLessons[0],
+      lessonType: 'video' as const,
+      primaryAssetId: 'asset_test_vid',
+    };
+    const sampleAsset = {
+      id: 'asset_test_vid',
+      courseId: sampleLesson.courseId,
+      fileName: 'solar-intro.mp4',
+      mimeType: 'video/mp4',
+      sizeBytes: 102400,
+      assetKind: 'video' as const,
+      storagePath: 'lms/courses/c1/modules/m1/solar-intro.mp4',
+      provider: 'firebase_storage' as const,
+      visibility: 'private_enrolled' as const,
+      previewDataUrl: 'https://example.com/solar-intro.mp4',
+      uploadedBy: 'usr_instructor_musoke',
+      uploadedByName: 'Eng. Isaac Musoke',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const { container } = render(
+      <LessonMediaPlayer
+        lesson={sampleLesson}
+        assets={[sampleAsset]}
+        isCompleted={false}
+        onSaveProgress={onSaveProgress}
+      />
+    );
+    await waitFor(() => expect(container.querySelector('video')).toBeTruthy());
+    const videoEl = container.querySelector('video') as HTMLVideoElement;
+
+    Object.defineProperty(videoEl, 'currentTime', { configurable: true, value: 16 });
+    fireEvent.timeUpdate(videoEl);
+    Object.defineProperty(videoEl, 'currentTime', { configurable: true, value: 22 });
+    fireEvent.timeUpdate(videoEl);
+    expect(onSaveProgress).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(videoEl, 'currentTime', { configurable: true, value: 31 });
+    fireEvent.timeUpdate(videoEl);
+    expect(onSaveProgress).toHaveBeenCalledTimes(2);
+  });
+
+  it('escapes HTML special characters in downloadable DigitalCertificateCard exports', async () => {
+    let capturedHtml = '';
+    const origBlob = globalThis.Blob;
+    class MockBlob extends origBlob {
+      constructor(parts: BlobPart[] = [], opts?: BlobPropertyBag) {
+        super(parts, opts);
+        capturedHtml = parts.map((p) => String(p)).join('');
+      }
+    }
+    vi.stubGlobal('Blob', MockBlob);
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-cert');
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      render(
+        <DigitalCertificateCard
+          certificate={{
+            id: 'cert_xss',
+            certificateNumber: 'BCA-CERT-2026-8888',
+            courseId: 'course_1',
+            courseTitle: 'Solar Safety <script>alert(1)</script>',
+            userId: 'usr_1',
+            learnerDisplayName: 'Samuel <img src=x onerror=alert(1)>',
+            completionDate: '2026-11-29',
+            instructorSignatory: 'Eng. Isaac <b>Musoke</b>',
+            learningManagerSignatory: 'BCA Uganda',
+            qrToken: 'CERTQR-SAFE',
+            status: 'issued',
+            issuedAt: '2026-11-29',
+            updatedAt: '2026-11-29',
+          }}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: /^Download$/i }));
+      expect(capturedHtml).not.toContain('<script>');
+      expect(capturedHtml).not.toContain('<img src=x');
+      expect(capturedHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+      expect(capturedHtml).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    } finally {
+      vi.unstubAllGlobals();
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
+  });
 });
+

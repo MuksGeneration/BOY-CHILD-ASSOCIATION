@@ -286,7 +286,7 @@ export const LearningManagerPage: React.FC = () => {
                             firebaseService.reviewCoursePublication(
                               course.id,
                               st,
-                              user!.uid,
+                              user?.uid || '',
                               approvalNotes[course.id]
                             ),
                           `Course "${course.title}" updated to ${st}.`
@@ -388,7 +388,7 @@ export const LearningManagerPage: React.FC = () => {
                         firebaseService.assignCourseInstructor(
                           assignCourseId,
                           assignInstructorUid,
-                          user!.uid,
+                          user?.uid || '',
                           'lead_instructor',
                           true
                         ),
@@ -509,7 +509,7 @@ export const LearningManagerPage: React.FC = () => {
                 type="button"
                 onClick={() =>
                   runAction(
-                    () => firebaseService.connectZoomConfiguration(hostEmailInput, user!.fullName),
+                    () => firebaseService.connectZoomConfiguration(hostEmailInput, user?.fullName || 'Learning Manager'),
                     'Updated Zoom host configuration.'
                   )
                 }
@@ -566,7 +566,7 @@ export const LearningManagerPage: React.FC = () => {
                       onClick={() => {
                         const rsn = revokeReasonMap[cert.id]?.trim() || 'Administrative compliance review';
                         runAction(
-                          () => firebaseService.revokeCourseCertificate(cert.id, rsn, user!.fullName),
+                          () => firebaseService.revokeCourseCertificate(cert.id, rsn, user?.fullName || 'Learning Manager'),
                           `Revoked certificate ${cert.certificateNumber}.`
                         );
                       }}

@@ -168,9 +168,27 @@ export function mapAuthErrorToUserMessage(err: unknown): {
         diagnosticRef: 'BCA-AUTH-CREDENTIALS',
       };
     }
+    if (code === 'auth/invalid-email') {
+      return {
+        message: 'Please enter a valid email address and try again.',
+        diagnosticRef: 'BCA-AUTH-EMAIL',
+      };
+    }
+    if (code === 'auth/missing-email') {
+      return {
+        message: 'Please enter your email address before continuing.',
+        diagnosticRef: 'BCA-AUTH-EMAIL',
+      };
+    }
+    if (code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri') {
+      return {
+        message: 'Unable to prepare the password reset link for this domain. Please try again.',
+        diagnosticRef: 'BCA-AUTH-RESET-URI',
+      };
+    }
     if (code === 'auth/too-many-requests') {
       return {
-        message: 'Too many sign-in attempts. Please wait a few minutes or reset your password.',
+        message: 'Too many attempts detected. Please wait a few minutes before trying again.',
         diagnosticRef: 'BCA-AUTH-RATELIMIT',
       };
     }
@@ -220,7 +238,8 @@ export function mapAuthErrorToUserMessage(err: unknown): {
 }
 
 export async function runFirestoreConnectivityDiagnostic(
-  probeFn?: () => Promise<unknown>
+  probeFn?: () => Promise<unknown>,
+  timeoutMs = 8000
 ): Promise<FirestoreDiagnosticResult> {
   const start = Date.now();
   if (!isFirebaseConfigured || !db) {
@@ -233,9 +252,16 @@ export async function runFirestoreConnectivityDiagnostic(
     };
   }
 
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await ensureFirestoreNetworkEnabled();
-    await (probeFn ? probeFn() : getDocFromServer(doc(db, 'test', 'connection')));
+    const probePromise = probeFn ? probeFn() : getDocFromServer(doc(db, 'test', 'connection'));
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(Object.assign(new Error('Database health check timed out (unavailable).'), { code: 'unavailable' }));
+      }, timeoutMs);
+    });
+    await Promise.race([probePromise, timeoutPromise]);
     return {
       reachable: true,
       state: 'connected',
@@ -252,6 +278,8 @@ export async function runFirestoreConnectivityDiagnostic(
       diagnosticRef: classified.diagnosticRef,
       userMessage: classified.userMessage,
     };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -259,8 +287,8 @@ export async function withFirestoreRetry<T>(
   operation: () => Promise<T>,
   options: { maxAttempts?: number; baseDelayMs?: number } = {}
 ): Promise<T> {
-  const maxAttempts = options.maxAttempts ?? 3;
-  const baseDelayMs = options.baseDelayMs ?? 300;
+  const maxAttempts = options.maxAttempts ?? 5;
+  const baseDelayMs = options.baseDelayMs ?? 350;
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -273,7 +301,7 @@ export async function withFirestoreRetry<T>(
         throw err;
       }
       await ensureFirestoreNetworkEnabled();
-      const waitMs = baseDelayMs * Math.pow(2, attempt - 1);
+      const waitMs = Math.min(baseDelayMs * Math.pow(2, attempt - 1), 2500);
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
   }

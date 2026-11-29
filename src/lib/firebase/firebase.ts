@@ -133,15 +133,35 @@ export function normalizeDoc<T>(id: string, data: Record<string, unknown>): T {
   return { ...normalized, id: (normalized.id as string) || id } as T;
 }
 
+const FALLBACK_CALLABLE_CODES = new Set([
+  'functions/not-found',
+  'functions/unimplemented',
+  'functions/unavailable',
+  'functions/internal',
+  'not-found',
+  'unimplemented',
+  'unavailable',
+]);
+
 async function tryCallable<TReq, TRes>(name: string, payload: TReq): Promise<TRes | null> {
   if (!functions || !auth?.currentUser) return null;
   try {
     const fn = httpsCallable<TReq, TRes>(functions, name);
     const res = await fn(payload);
     return res.data;
-  } catch (err) {
-    console.warn(`Cloud Function ${name} unavailable in client preview, falling back to Firestore SDK:`, err);
-    return null;
+  } catch (err: unknown) {
+    const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+    const msg = String((err as { message?: unknown })?.message || '').toLowerCase();
+    const isUnavailable =
+      FALLBACK_CALLABLE_CODES.has(code) ||
+      msg.includes('cors') ||
+      msg.includes('failed to fetch') ||
+      msg.includes('network');
+    if (isUnavailable) {
+      console.warn(`Cloud Function ${name} unavailable in client preview, falling back to Firestore SDK:`, err);
+      return null;
+    }
+    throw err;
   }
 }
 
@@ -446,8 +466,49 @@ export const firebaseService = {
   },
 
   async resetPassword(email: string): Promise<void> {
-    if (isFirebaseConfigured && auth) {
-      await sendPasswordResetEmail(auth, email);
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      throw Object.assign(new Error('Please enter your email address first.'), {
+        code: 'auth/missing-email',
+      });
+    }
+    if (isDemoModeEnabled) {
+      return;
+    }
+    if (!isFirebaseConfigured || !auth) {
+      throw Object.assign(new Error('Firebase Authentication is not configured for this environment.'), {
+        code: 'invalid-argument',
+      });
+    }
+    try {
+      const actionCodeSettings =
+        typeof window !== 'undefined' && window.location?.origin
+          ? {
+              url: `${window.location.origin}/auth`,
+              handleCodeInApp: false,
+            }
+          : undefined;
+      if (actionCodeSettings) {
+        await sendPasswordResetEmail(auth, cleanEmail, actionCodeSettings);
+      } else {
+        await sendPasswordResetEmail(auth, cleanEmail);
+      }
+    } catch (err: unknown) {
+      const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+      if (code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri') {
+        try {
+          await sendPasswordResetEmail(auth, cleanEmail);
+          return;
+        } catch (retryErr: unknown) {
+          const retryCode = String((retryErr as { code?: unknown })?.code || '').toLowerCase();
+          if (retryCode === 'auth/user-not-found') return;
+          throw retryErr;
+        }
+      }
+      if (code === 'auth/user-not-found') {
+        return;
+      }
+      throw err;
     }
   },
 
@@ -539,7 +600,7 @@ export const firebaseService = {
       onSnapshot(
         progQuery,
         (snap) => {
-          if (!snap.empty) {
+          if (!isDemoModeEnabled || !snap.empty) {
             mockStore.programmes = snap.docs.map((d) => normalizeDoc<Programme>(d.id, d.data()));
             mockStore.notifyExternalSubscribers();
           }
@@ -556,7 +617,7 @@ export const firebaseService = {
       onSnapshot(
         evtQuery,
         (snap) => {
-          if (!snap.empty) {
+          if (!isDemoModeEnabled || !snap.empty) {
             mockStore.events = snap.docs.map((d) => normalizeDoc<BcaEvent>(d.id, d.data()));
             mockStore.notifyExternalSubscribers();
           }
@@ -573,7 +634,7 @@ export const firebaseService = {
       onSnapshot(
         annQuery,
         (snap) => {
-          if (!snap.empty) {
+          if (!isDemoModeEnabled || !snap.empty) {
             mockStore.announcements = snap.docs.map((d) => normalizeDoc<AnnouncementItem>(d.id, d.data()));
             mockStore.notifyExternalSubscribers();
           }
@@ -590,7 +651,7 @@ export const firebaseService = {
       onSnapshot(
         resQuery,
         (snap) => {
-          if (!snap.empty) {
+          if (!isDemoModeEnabled || !snap.empty) {
             mockStore.learningResources = snap.docs.map((d) => normalizeDoc<LearningResource>(d.id, d.data()));
             mockStore.notifyExternalSubscribers();
           }
@@ -604,7 +665,7 @@ export const firebaseService = {
       onSnapshot(
         query(collection(db, 'mentorshipCircles'), where('status', 'in', ['active', 'forming', 'full'])),
         (snap) => {
-          if (!snap.empty) {
+          if (!isDemoModeEnabled || !snap.empty) {
             mockStore.circles = snap.docs.map((d) => normalizeDoc<Circle>(d.id, d.data()));
             mockStore.notifyExternalSubscribers();
           }
@@ -621,7 +682,7 @@ export const firebaseService = {
       onSnapshot(
         partnerQuery,
         (snap) => {
-          if (!snap.empty) {
+          if (!isDemoModeEnabled || !snap.empty) {
             mockStore.partners = snap.docs.map((d) => normalizeDoc<PartnerOrganisation>(d.id, d.data()));
             mockStore.notifyExternalSubscribers();
           }
@@ -733,7 +794,7 @@ export const firebaseService = {
       onSnapshot(
         collection(db, 'sessions'),
         (snap) => {
-          if (!snap.empty) {
+          if (!isDemoModeEnabled || !snap.empty) {
             mockStore.sessions = snap.docs.map((d) => normalizeDoc<CircleSession>(d.id, d.data()));
             mockStore.notifyExternalSubscribers();
           }
@@ -837,6 +898,12 @@ export const firebaseService = {
             const u = normalizeDoc<AppUser>(d.id, d.data());
             map[d.id] = { ...u, uid: u.uid || d.id };
           });
+          const liveUser = mockStore.getLiveCurrentUser();
+          if (auth?.currentUser?.uid && map[auth.currentUser.uid]) {
+            mockStore.setCurrentUserRecord(map[auth.currentUser.uid]);
+          } else if (liveUser && !map[liveUser.uid]) {
+            map[liveUser.uid] = liveUser;
+          }
           mockStore.users = map;
           mockStore.notifyExternalSubscribers();
         },
@@ -1039,6 +1106,12 @@ export const firebaseService = {
               const u = normalizeDoc<AppUser>(d.id, d.data());
               map[d.id] = { ...u, uid: u.uid || d.id };
             });
+            const liveUser = mockStore.getLiveCurrentUser();
+            if (auth?.currentUser?.uid && map[auth.currentUser.uid]) {
+              mockStore.setCurrentUserRecord(map[auth.currentUser.uid]);
+            } else if (liveUser && !map[liveUser.uid]) {
+              map[liveUser.uid] = liveUser;
+            }
             mockStore.users = map;
             mockStore.notifyExternalSubscribers();
           },
@@ -1987,7 +2060,17 @@ export const firebaseService = {
       try {
         const snap = await getDoc(doc(db, 'membershipVerifications', clean));
         if (snap.exists()) {
-          return normalizeDoc<MembershipVerificationRecord>(snap.id, snap.data());
+          const rec = normalizeDoc<MembershipVerificationRecord>(snap.id, snap.data());
+          const currentLiveUid = auth?.currentUser?.uid;
+          const liveRole = mockStore.getLiveCurrentUser()?.role;
+          const isAuthorizedForMinorName =
+            !rec.isMinor ||
+            liveRole === 'admin' ||
+            liveRole === 'coordinator' ||
+            (currentLiveUid && currentLiveUid === rec.uid);
+          return isAuthorizedForMinorName
+            ? rec
+            : { ...rec, fullNamePrivate: rec.fullNameMasked };
         }
       } catch (err) {
         console.warn('Firestore card lookup fallback:', err);
@@ -2080,6 +2163,7 @@ export const firebaseService = {
   },
 
   async reviewMembershipApplication(appId: string, decision: 'approved' | 'rejected') {
+    const targetApp = mockStore.membershipApplications.find((a) => a.id === appId);
     mockStore.reviewMembershipApplication(appId, decision);
     const cloudRes = await tryCallable('approveMembershipApplication', { applicationId: appId, decision });
     if (!cloudRes && isFirebaseConfigured && db && auth?.currentUser) {
@@ -2089,6 +2173,17 @@ export const firebaseService = {
           reviewedBy: auth.currentUser.uid,
           updatedAt: serverTimestamp(),
         });
+        if (decision === 'approved' && targetApp?.applicantUid) {
+          const nextStatus = targetApp.ageCategory === 'child_5_17' ? 'pending_guardian_consent' : 'active';
+          await updateDoc(doc(db, 'users', targetApp.applicantUid), {
+            status: nextStatus,
+            updatedAt: serverTimestamp(),
+          }).catch(() => undefined);
+          await updateDoc(doc(db, 'memberProfiles', targetApp.applicantUid), {
+            status: nextStatus,
+            updatedAt: serverTimestamp(),
+          }).catch(() => undefined);
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `membershipApplications/${appId}`);
       }
@@ -2441,7 +2536,7 @@ export const firebaseService = {
       onSnapshot(
         coursesQuery,
         (snap) => {
-          if (!snap.empty) {
+          if (!isDemoModeEnabled || !snap.empty) {
             const loaded = snap.docs.map((d) => normalizeDoc<Course>(d.id, d.data()));
             mockStore.courses = isManager
               ? loaded
@@ -2458,7 +2553,7 @@ export const firebaseService = {
       onSnapshot(
         query(collection(db, 'courseModules'), where('status', '==', 'published')),
         (snap) => {
-          if (!snap.empty) {
+          if (!isDemoModeEnabled || !snap.empty) {
             mockStore.courseModules = snap.docs.map((d) => normalizeDoc<CourseModule>(d.id, d.data()));
             mockStore.notifyExternalSubscribers();
           }
@@ -2549,6 +2644,9 @@ export const firebaseService = {
                 const u = normalizeDoc<AppUser>(d.id, d.data());
                 map[d.id] = { ...u, uid: u.uid || d.id };
               });
+              if (auth?.currentUser?.uid && map[auth.currentUser.uid]) {
+                mockStore.setCurrentUserRecord(map[auth.currentUser.uid]);
+              }
               mockStore.users = map;
               mockStore.notifyExternalSubscribers();
             },
@@ -2557,7 +2655,7 @@ export const firebaseService = {
           onSnapshot(
             collection(db, 'courseSessions'),
             (snap) => {
-              if (!snap.empty) {
+              if (!isDemoModeEnabled || !snap.empty) {
                 mockStore.courseSessions = snap.docs.map((d) => normalizeDoc<CourseSession>(d.id, d.data()));
                 mockStore.notifyExternalSubscribers();
               }
@@ -3064,7 +3162,24 @@ export const firebaseService = {
     playbackSpeed?: number;
   }): Promise<LessonProgress> {
     const rec = mockStore.recordLessonProgress(params);
-    if (isFirebaseConfigured && db && auth?.currentUser) {
+    if (!isDemoModeEnabled && isFirebaseConfigured && db && auth?.currentUser) {
+      const cloudRes = await tryCallable<typeof params, { progressPercent: number; completedCount: number; totalCount: number }>(
+        'saveLessonProgress',
+        params
+      );
+      if (cloudRes) {
+        const enrollment = mockStore.courseEnrollments.find(
+          (e) => e.courseId === params.courseId && e.userId === params.userId
+        );
+        if (enrollment) {
+          enrollment.progressPercent = cloudRes.progressPercent;
+          enrollment.completedLessonsCount = cloudRes.completedCount;
+          enrollment.totalLessonsCount = cloudRes.totalCount;
+          mockStore.notifyExternalSubscribers();
+        }
+        return rec;
+      }
+
       try {
         await setDoc(
           doc(db, 'lessonProgress', rec.id),
@@ -3074,6 +3189,15 @@ export const firebaseService = {
           },
           { merge: true }
         );
+        const updatedEnrollment = mockStore.courseEnrollments.find(
+          (e) => e.courseId === params.courseId && e.userId === params.userId
+        );
+        if (updatedEnrollment) {
+          await updateDoc(doc(db, 'courseEnrollments', updatedEnrollment.id), {
+            learningMinutes: updatedEnrollment.learningMinutes,
+            updatedAt: serverTimestamp(),
+          }).catch(() => undefined);
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `lessonProgress/${rec.id}`);
       }

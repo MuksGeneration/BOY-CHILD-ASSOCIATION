@@ -1154,6 +1154,8 @@ class MockStore {
   zoomConfig: ZoomConfigStatus;
   courseCategories: string[];
   currentUserUid: string;
+  private liveCurrentUser: AppUser | null = null;
+  private readonly fallbackCurrentUser: AppUser = INITIAL_USERS.usr_boy_active;
 
   constructor() {
     this.users = { ...INITIAL_USERS };
@@ -1878,8 +1880,30 @@ class MockStore {
     }
   }
 
+  setCurrentUserRecord(user: AppUser | null) {
+    this.liveCurrentUser = user;
+    if (user) {
+      this.currentUserUid = user.uid;
+      this.users[user.uid] = user;
+    }
+  }
+
+  getLiveCurrentUser(): AppUser | null {
+    return this.liveCurrentUser;
+  }
+
+  private findUser(uid: string): AppUser | undefined {
+    return this.users[uid] || (this.liveCurrentUser?.uid === uid ? this.liveCurrentUser : undefined);
+  }
+
   getCurrentUser(): AppUser {
-    return this.users[this.currentUserUid] || this.users.usr_boy_active;
+    return (
+      this.users[this.currentUserUid] ||
+      this.liveCurrentUser ||
+      this.users.usr_boy_active ||
+      Object.values(this.users)[0] ||
+      this.fallbackCurrentUser
+    );
   }
 
   switchUser(uid: string) {
@@ -2154,10 +2178,11 @@ class MockStore {
   reviewMembershipApplication(appId: string, decision: 'approved' | 'rejected') {
     const app = this.membershipApplications.find((a) => a.id === appId);
     if (!app) return;
+    const actor = this.getCurrentUser();
     app.status = decision;
-    app.reviewedBy = this.getCurrentUser().uid;
+    app.reviewedBy = actor?.uid || 'system';
     app.updatedAt = new Date().toISOString();
-    if (decision === 'approved' && this.users[app.applicantUid]) {
+    if (decision === 'approved' && app.applicantUid && this.users[app.applicantUid]) {
       const nextStatus = app.ageCategory === 'child_5_17' ? 'pending_guardian_consent' : 'active';
       this.users[app.applicantUid].status = nextStatus;
       if (this.memberProfiles[app.applicantUid]) {
@@ -2173,8 +2198,8 @@ class MockStore {
     }
     this.addAuditLog({
       action: `MEMBERSHIP_APPLICATION_${decision.toUpperCase()}`,
-      performedBy: this.getCurrentUser().fullName,
-      performedByRole: this.getCurrentUser().role,
+      performedBy: actor?.fullName || 'Administrator',
+      performedByRole: actor?.role || 'admin',
       targetEntity: 'membershipApplications',
       targetId: appId,
       details: `Application for ${app.fullName} marked ${decision}`,
@@ -2933,7 +2958,7 @@ class MockStore {
   // ===================================================================
 
   canUserInstructCourse(uid: string, courseId: string): boolean {
-    const u = this.users[uid];
+    const u = this.findUser(uid);
     if (!u || u.status !== 'active') return false;
     if (u.role === 'admin' || u.role === 'learning_manager') return true;
     const isAuthorizedInstructor =
@@ -2950,7 +2975,7 @@ class MockStore {
     courseInput: Partial<Course> & { id?: string; title: string; category: string },
     actorUid: string
   ): Course {
-    const actor = this.users[actorUid];
+    const actor = this.findUser(actorUid);
     const now = new Date().toISOString();
     const existingIdx = courseInput.id ? this.courses.findIndex((c) => c.id === courseInput.id) : -1;
     if (existingIdx >= 0) {
@@ -3004,7 +3029,7 @@ class MockStore {
   }
 
   reviewCoursePublication(courseId: string, status: Course['status'], actorUid: string, approvalNotes?: string) {
-    const actor = this.users[actorUid];
+    const actor = this.findUser(actorUid);
     if (!actor || (actor.role !== 'learning_manager' && actor.role !== 'admin')) {
       throw new Error('Only a Learning Manager or Administrator may approve or publish courses.');
     }
@@ -3042,12 +3067,12 @@ class MockStore {
     roleType: 'lead_instructor' | 'co_instructor' = 'lead_instructor',
     authorizeMentor = false
   ): InstructorAssignment {
-    const actor = this.users[actorUid];
+    const actor = this.findUser(actorUid);
     if (!actor || (actor.role !== 'learning_manager' && actor.role !== 'admin')) {
       throw new Error('Only Learning Managers or Admins may assign course instructors.');
     }
     const course = this.courses.find((c) => c.id === courseId);
-    const target = this.users[instructorUid];
+    const target = this.findUser(instructorUid);
     if (!course || !target) throw new Error('Course or instructor user not found.');
     if (target.role === 'mentor' && !target.instructorAuthorized && !authorizeMentor) {
       throw new Error('Approved mentors require explicit instructor authorization before teaching LMS courses.');
@@ -3153,7 +3178,7 @@ class MockStore {
 
   enrollInCourse(courseId: string, userId: string): CourseEnrollment {
     const course = this.courses.find((c) => c.id === courseId);
-    const user = this.users[userId];
+    const user = this.findUser(userId);
     if (!course) throw new Error('Course not found.');
     if (!user) throw new Error('User account not found.');
     if (course.status !== 'published') throw new Error('Course is not published for enrolment.');
@@ -3534,7 +3559,7 @@ class MockStore {
       throw new Error('Invalid date or Kampala time.');
     }
     const course = this.courses.find((c) => c.id === params.courseId);
-    const instructor = this.users[params.instructorUid];
+    const instructor = this.findUser(params.instructorUid);
     const now = new Date().toISOString();
     const sessionId = `csess_${Date.now()}`;
     const meetingDocId = `zm_${Date.now()}`;
@@ -3596,7 +3621,7 @@ class MockStore {
     if (!session) throw new Error('Live class session not found.');
     if (session.status === 'cancelled') throw new Error('This live class session has been cancelled.');
 
-    const caller = this.users[callerUid];
+    const caller = this.findUser(callerUid);
     if (!caller) throw new Error('Sign in required to access live meetings.');
     const isHostOrManager =
       caller.role === 'admin' ||
@@ -3675,7 +3700,7 @@ class MockStore {
     const existing = this.certificates.find((c) => c.courseId === courseId && c.userId === userId);
     if (existing) return existing;
     const course = this.courses.find((c) => c.id === courseId);
-    const user = this.users[userId];
+    const user = this.findUser(userId);
     if (!course || !user) throw new Error('Course or learner not found.');
     const isMinor = user.ageCategory === 'child_5_17' || (user.calculatedAge !== undefined && user.calculatedAge < 18);
     const parts = user.fullName.split(' ').filter(Boolean);

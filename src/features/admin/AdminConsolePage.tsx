@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useCoordinatorData, usePublicCatalog, useSafeguardingData } from '../../hooks/usePlatformData';
@@ -23,6 +23,8 @@ import {
   Search,
   QrCode,
   Mail,
+  Loader2,
+  X,
 } from 'lucide-react';
 
 type ConsoleTab =
@@ -34,6 +36,18 @@ type ConsoleTab =
   | 'users_dppa'
   | 'cms'
   | 'audit';
+
+interface ApprovalModalRequest {
+  title: string;
+  subjectName: string;
+  subjectMeta: string;
+  decisionLabel: string;
+  confirmButtonLabel: string;
+  tone: 'approve' | 'danger';
+  detailNote: string;
+  execute: () => Promise<unknown>;
+  successMessage: string;
+}
 
 export const AdminConsolePage: React.FC = () => {
   const { user, role } = useAuth();
@@ -71,6 +85,22 @@ export const AdminConsolePage: React.FC = () => {
   const [assignCircleId, setAssignCircleId] = useState(circles[0]?.id || '');
   const [actionNotice, setActionNotice] = useState('');
   const [actionError, setActionError] = useState('');
+  const [pendingActionKey, setPendingActionKey] = useState<string | null>(null);
+  const [approvalModal, setApprovalModal] = useState<ApprovalModalRequest | null>(null);
+  const [modalSubmitting, setModalSubmitting] = useState(false);
+  const [modalError, setModalError] = useState('');
+
+  useEffect(() => {
+    if (!approvalModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !modalSubmitting) {
+        setApprovalModal(null);
+        setModalError('');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [approvalModal, modalSubmitting]);
 
   if (role !== 'coordinator' && role !== 'admin') {
     return (
@@ -96,13 +126,39 @@ export const AdminConsolePage: React.FC = () => {
     setTimeout(() => setActionNotice(''), 3500);
   };
 
-  const runAction = async (fn: () => Promise<unknown>, successMsg: string) => {
+  const runAction = async (fn: () => Promise<unknown>, successMsg: string, actionKey?: string) => {
+    if (pendingActionKey) return;
     setActionError('');
+    if (actionKey) setPendingActionKey(actionKey);
     try {
       await fn();
       notify(successMsg);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Unable to complete administrative action.');
+    } finally {
+      if (actionKey) setPendingActionKey(null);
+    }
+  };
+
+  const openApprovalModal = (req: ApprovalModalRequest) => {
+    if (modalSubmitting) return;
+    setModalError('');
+    setApprovalModal(req);
+  };
+
+  const handleConfirmApprovalModal = async () => {
+    if (!approvalModal || modalSubmitting) return;
+    setModalError('');
+    setModalSubmitting(true);
+    try {
+      await approvalModal.execute();
+      const msg = approvalModal.successMessage;
+      setApprovalModal(null);
+      notify(msg);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Unable to complete approval update. Please try again.');
+    } finally {
+      setModalSubmitting(false);
     }
   };
 
@@ -183,7 +239,7 @@ export const AdminConsolePage: React.FC = () => {
         <div className="bg-white rounded-2xl p-6 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <img
-              src="/assets/aistudio/Screenshot_20260801_081145_WhatsApp__1__8a50926e.jpg"
+              src="/logo.png"
               alt="Boy Child Association Official Logo"
               className="w-12 h-12 object-contain rounded-full bg-white border border-slate-200 shrink-0 hidden sm:block"
             />
@@ -294,24 +350,45 @@ export const AdminConsolePage: React.FC = () => {
                           {app.status === 'pending' ? (
                             <>
                               <button
+                                type="button"
+                                disabled={Boolean(pendingActionKey) || modalSubmitting}
                                 onClick={() =>
-                                  runAction(
-                                    () => firebaseService.reviewMembershipApplication(app.id, 'approved'),
-                                    `Membership application approved for ${app.fullName}.`
-                                  )
+                                  openApprovalModal({
+                                    title: 'Confirm Membership Application Approval',
+                                    subjectName: app.fullName,
+                                    subjectMeta: `${app.ageCategory === 'child_5_17' ? 'Ages 5–17 Minor Cohort' : 'Ages 18–35 Young Adult'} · ${app.district}`,
+                                    decisionLabel: 'Approve Membership Application',
+                                    confirmButtonLabel: 'Confirm Approval',
+                                    tone: 'approve',
+                                    detailNote:
+                                      app.ageCategory === 'child_5_17'
+                                        ? 'Approving moves this minor applicant to Pending Guardian Consent until verified parental consent is recorded.'
+                                        : 'Approving activates this young adult account and enables digital membership access.',
+                                    execute: () => firebaseService.reviewMembershipApplication(app.id, 'approved'),
+                                    successMessage: `Membership application approved for ${app.fullName}.`,
+                                  })
                                 }
-                                className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg font-semibold"
+                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg font-semibold"
                               >
                                 Approve
                               </button>
                               <button
+                                type="button"
+                                disabled={Boolean(pendingActionKey) || modalSubmitting}
                                 onClick={() =>
-                                  runAction(
-                                    () => firebaseService.reviewMembershipApplication(app.id, 'rejected'),
-                                    `Membership application declined for ${app.fullName}.`
-                                  )
+                                  openApprovalModal({
+                                    title: 'Confirm Membership Application Decline',
+                                    subjectName: app.fullName,
+                                    subjectMeta: `${app.ageCategory === 'child_5_17' ? 'Ages 5–17 Minor Cohort' : 'Ages 18–35 Young Adult'} · ${app.district}`,
+                                    decisionLabel: 'Reject Membership Application',
+                                    confirmButtonLabel: 'Confirm Reject',
+                                    tone: 'danger',
+                                    detailNote: 'The application will be marked rejected and logged to the administrative audit trail.',
+                                    execute: () => firebaseService.reviewMembershipApplication(app.id, 'rejected'),
+                                    successMessage: `Membership application declined for ${app.fullName}.`,
+                                  })
                                 }
-                                className="px-3 py-1.5 bg-red-100 text-red-800 rounded-lg font-semibold"
+                                className="px-3 py-1.5 bg-red-100 hover:bg-red-200 disabled:opacity-50 text-red-800 rounded-lg font-semibold"
                               >
                                 Reject
                               </button>
@@ -360,15 +437,19 @@ export const AdminConsolePage: React.FC = () => {
                           </div>
                           {m.referee1.status !== 'verified' && (
                             <button
+                              type="button"
+                              disabled={Boolean(pendingActionKey) || modalSubmitting}
                               onClick={() =>
                                 runAction(
                                   () => firebaseService.verifyReferee(m.id, 1, 'verified'),
-                                  'Referee 1 marked verified.'
+                                  'Referee 1 marked verified.',
+                                  `ref1_${m.id}`
                                 )
                               }
-                              className="px-2.5 py-1.5 bg-[#005A9C] text-white rounded-lg font-semibold"
+                              className="px-2.5 py-1.5 bg-[#005A9C] disabled:opacity-50 text-white rounded-lg font-semibold flex items-center gap-1.5"
                             >
-                              Verify Ref 1
+                              {pendingActionKey === `ref1_${m.id}` && <Loader2 className="w-3 h-3 animate-spin" />}
+                              <span>{pendingActionKey === `ref1_${m.id}` ? 'Verifying...' : 'Verify Ref 1'}</span>
                             </button>
                           )}
                         </div>
@@ -379,15 +460,19 @@ export const AdminConsolePage: React.FC = () => {
                           </div>
                           {m.referee2.status !== 'verified' && (
                             <button
+                              type="button"
+                              disabled={Boolean(pendingActionKey) || modalSubmitting}
                               onClick={() =>
                                 runAction(
                                   () => firebaseService.verifyReferee(m.id, 2, 'verified'),
-                                  'Referee 2 marked verified.'
+                                  'Referee 2 marked verified.',
+                                  `ref2_${m.id}`
                                 )
                               }
-                              className="px-2.5 py-1.5 bg-[#005A9C] text-white rounded-lg font-semibold"
+                              className="px-2.5 py-1.5 bg-[#005A9C] disabled:opacity-50 text-white rounded-lg font-semibold flex items-center gap-1.5"
                             >
-                              Verify Ref 2
+                              {pendingActionKey === `ref2_${m.id}` && <Loader2 className="w-3 h-3 animate-spin" />}
+                              <span>{pendingActionKey === `ref2_${m.id}` ? 'Verifying...' : 'Verify Ref 2'}</span>
                             </button>
                           )}
                         </div>
@@ -401,25 +486,42 @@ export const AdminConsolePage: React.FC = () => {
                         </span>
                         <div className="flex items-center gap-2">
                           <button
+                            type="button"
+                            disabled={Boolean(pendingActionKey) || modalSubmitting}
                             onClick={() =>
-                              runAction(
-                                () => firebaseService.vetMentor(m.id, false),
-                                `Mentor application declined for ${m.fullName}.`
-                              )
+                              openApprovalModal({
+                                title: 'Confirm Mentor Application Decline',
+                                subjectName: m.fullName,
+                                subjectMeta: `${m.occupation} · ${m.district}`,
+                                decisionLabel: 'Decline Mentor Candidate',
+                                confirmButtonLabel: 'Confirm Decline',
+                                tone: 'danger',
+                                detailNote: 'This candidate will be marked declined and flagged in vetting records.',
+                                execute: () => firebaseService.vetMentor(m.id, false),
+                                successMessage: `Mentor application declined for ${m.fullName}.`,
+                              })
                             }
-                            className="px-3 py-1.5 bg-red-100 text-red-800 rounded-lg font-semibold min-h-[38px]"
+                            className="px-3 py-1.5 bg-red-100 hover:bg-red-200 disabled:opacity-50 text-red-800 rounded-lg font-semibold min-h-[38px]"
                           >
                             Decline
                           </button>
                           <button
-                            disabled={!bothRefereesVerified}
+                            type="button"
+                            disabled={!bothRefereesVerified || Boolean(pendingActionKey) || modalSubmitting}
                             onClick={() =>
-                              runAction(
-                                () => firebaseService.vetMentor(m.id, true),
-                                `Mentor approved: ${m.fullName}`
-                              )
+                              openApprovalModal({
+                                title: 'Confirm Mentor Vetting Approval',
+                                subjectName: m.fullName,
+                                subjectMeta: `${m.occupation} · ${m.district} · 2/2 Referees Verified`,
+                                decisionLabel: 'Approve Vetted Mentor',
+                                confirmButtonLabel: 'Approve Mentor',
+                                tone: 'approve',
+                                detailNote: 'Marks safeguarding check cleared and enables active mentor assignment.',
+                                execute: () => firebaseService.vetMentor(m.id, true),
+                                successMessage: `Mentor approved: ${m.fullName}`,
+                              })
                             }
-                            className="px-4 py-1.5 bg-[#005A9C] disabled:bg-slate-300 text-white rounded-lg font-semibold min-h-[38px]"
+                            className="px-4 py-1.5 bg-[#005A9C] hover:bg-[#004980] disabled:bg-slate-300 text-white rounded-lg font-semibold min-h-[38px]"
                           >
                             Approve Mentor
                           </button>
@@ -450,24 +552,42 @@ export const AdminConsolePage: React.FC = () => {
                       {p.status === 'pending' ? (
                         <>
                           <button
+                            type="button"
+                            disabled={Boolean(pendingActionKey) || modalSubmitting}
                             onClick={() =>
-                              runAction(
-                                () => firebaseService.reviewPartnerApplication(p.id, 'approved'),
-                                `Approved partner application for ${p.orgName}.`
-                              )
+                              openApprovalModal({
+                                title: 'Confirm Partner Approval',
+                                subjectName: p.orgName,
+                                subjectMeta: `${p.applicationType.replace(/_/g, ' ')} · ${p.district} · Contact: ${p.contactPerson}`,
+                                decisionLabel: 'Approve Partner Organisation',
+                                confirmButtonLabel: 'Confirm Approval',
+                                tone: 'approve',
+                                detailNote: 'Grants verified partner status and activates collaboration privileges.',
+                                execute: () => firebaseService.reviewPartnerApplication(p.id, 'approved'),
+                                successMessage: `Approved partner application for ${p.orgName}.`,
+                              })
                             }
-                            className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg font-semibold"
+                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg font-semibold"
                           >
                             Approve
                           </button>
                           <button
+                            type="button"
+                            disabled={Boolean(pendingActionKey) || modalSubmitting}
                             onClick={() =>
-                              runAction(
-                                () => firebaseService.reviewPartnerApplication(p.id, 'declined'),
-                                `Declined partner application for ${p.orgName}.`
-                              )
+                              openApprovalModal({
+                                title: 'Confirm Partner Decline',
+                                subjectName: p.orgName,
+                                subjectMeta: `${p.applicationType.replace(/_/g, ' ')} · ${p.district}`,
+                                decisionLabel: 'Decline Partner Application',
+                                confirmButtonLabel: 'Confirm Decline',
+                                tone: 'danger',
+                                detailNote: 'Marks this partner application declined in coordinator records.',
+                                execute: () => firebaseService.reviewPartnerApplication(p.id, 'declined'),
+                                successMessage: `Declined partner application for ${p.orgName}.`,
+                              })
                             }
-                            className="px-3 py-1.5 bg-red-100 text-red-800 rounded-lg font-semibold"
+                            className="px-3 py-1.5 bg-red-100 hover:bg-red-200 disabled:opacity-50 text-red-800 rounded-lg font-semibold"
                           >
                             Decline
                           </button>
@@ -726,6 +846,7 @@ export const AdminConsolePage: React.FC = () => {
                           <select
                             aria-label={`Assign role for ${u.fullName}`}
                             value={u.role}
+                            disabled={Boolean(pendingActionKey) || modalSubmitting}
                             onChange={(e) => {
                               const nextRole = e.target.value as UserRole;
                               const nextInstructorAuth =
@@ -734,10 +855,11 @@ export const AdminConsolePage: React.FC = () => {
                                   : u.instructorAuthorized;
                               runAction(
                                 () => firebaseService.assignUserRole(u.uid, nextRole, u.safeguardingCleared, nextInstructorAuth),
-                                `Updated role for ${u.fullName} to ${nextRole}.`
+                                `Updated role for ${u.fullName} to ${nextRole}.`,
+                                `role_${u.uid}`
                               );
                             }}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs disabled:opacity-50"
                           >
                             <option value="boy">boy</option>
                             <option value="guardian">guardian</option>
@@ -751,23 +873,29 @@ export const AdminConsolePage: React.FC = () => {
                         </td>
                         <td className="py-3 px-4">
                           <button
+                            type="button"
+                            disabled={Boolean(pendingActionKey) || modalSubmitting}
                             onClick={() =>
                               runAction(
                                 () => firebaseService.assignUserRole(u.uid, u.role, !u.safeguardingCleared, u.instructorAuthorized),
-                                `Updated safeguarding clearance for ${u.fullName}.`
+                                `Updated safeguarding clearance for ${u.fullName}.`,
+                                `sg_${u.uid}`
                               )
                             }
-                            className={`px-2.5 py-1 rounded-lg font-semibold ${
+                            className={`px-2.5 py-1 rounded-lg font-semibold inline-flex items-center gap-1 disabled:opacity-50 ${
                               u.safeguardingCleared || u.role === 'admin'
                                 ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                                 : 'bg-slate-100 text-slate-600'
                             }`}
                           >
-                            {u.safeguardingCleared || u.role === 'admin' ? 'Cleared' : 'Standard'}
+                            {pendingActionKey === `sg_${u.uid}` && <Loader2 className="w-3 h-3 animate-spin" />}
+                            <span>{u.safeguardingCleared || u.role === 'admin' ? 'Cleared' : 'Standard'}</span>
                           </button>
                         </td>
                         <td className="py-3 px-4">
                           <button
+                            type="button"
+                            disabled={Boolean(pendingActionKey) || modalSubmitting}
                             onClick={() =>
                               runAction(
                                 () =>
@@ -777,10 +905,11 @@ export const AdminConsolePage: React.FC = () => {
                                     u.safeguardingCleared,
                                     !u.instructorAuthorized
                                   ),
-                                `Updated LMS Instructor authorization for ${u.fullName}.`
+                                `Updated LMS Instructor authorization for ${u.fullName}.`,
+                                `inst_${u.uid}`
                               )
                             }
-                            className={`px-2.5 py-1 rounded-lg font-semibold ${
+                            className={`px-2.5 py-1 rounded-lg font-semibold inline-flex items-center gap-1 disabled:opacity-50 ${
                               u.instructorAuthorized ||
                               u.role === 'instructor' ||
                               u.role === 'learning_manager' ||
@@ -789,36 +918,66 @@ export const AdminConsolePage: React.FC = () => {
                                 : 'bg-slate-100 text-slate-600'
                             }`}
                           >
-                            {u.instructorAuthorized ||
-                            u.role === 'instructor' ||
-                            u.role === 'learning_manager' ||
-                            u.role === 'admin'
-                              ? 'Authorized'
-                              : 'Not Authorized'}
+                            {pendingActionKey === `inst_${u.uid}` && <Loader2 className="w-3 h-3 animate-spin" />}
+                            <span>
+                              {u.instructorAuthorized ||
+                              u.role === 'instructor' ||
+                              u.role === 'learning_manager' ||
+                              u.role === 'admin'
+                                ? 'Authorized'
+                                : 'Not Authorized'}
+                            </span>
                           </button>
                         </td>
                         <td className="py-3 pl-4 text-right">
                           {u.uid !== user?.uid && (
                             <button
+                              type="button"
+                              disabled={Boolean(pendingActionKey) || modalSubmitting}
                               onClick={() => {
-                                const shouldSuspend = u.status !== 'suspended';
-                                runAction(
-                                  () =>
+                                const isActive = u.status === 'active';
+                                openApprovalModal({
+                                  title: isActive ? 'Suspend User Account' : 'Approve & Activate User Account',
+                                  subjectName: u.fullName,
+                                  subjectMeta: `${u.email} · Role: ${u.role} · ${u.district || 'Uganda'}`,
+                                  decisionLabel: isActive
+                                    ? 'Suspend Account Access'
+                                    : u.status === 'suspended'
+                                      ? 'Reactivate Account'
+                                      : 'Approve Account Activation',
+                                  confirmButtonLabel: isActive
+                                    ? 'Confirm Suspend'
+                                    : u.status === 'suspended'
+                                      ? 'Confirm Reactivate'
+                                      : 'Approve User',
+                                  tone: isActive ? 'danger' : 'approve',
+                                  detailNote: isActive
+                                    ? 'Suspending blocks portal logins immediately and records an administrative audit event.'
+                                    : 'Approving sets the account status to active in Firestore and records the approval in audit logs.',
+                                  execute: () =>
                                     firebaseService.suspendUser(
                                       u.uid,
-                                      shouldSuspend,
-                                      shouldSuspend ? 'Suspended during administrative review.' : 'Reactivated by admin.'
+                                      isActive,
+                                      isActive
+                                        ? 'Suspended during administrative review.'
+                                        : 'Approved and activated by administrator.'
                                     ),
-                                  `${u.fullName} ${shouldSuspend ? 'suspended' : 'reactivated'}.`
-                                );
+                                  successMessage: isActive
+                                    ? `${u.fullName} suspended.`
+                                    : `${u.fullName} approved and active.`,
+                                });
                               }}
-                              className={`px-3 py-1.5 rounded-lg font-semibold ${
-                                u.status === 'suspended'
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'bg-red-100 text-red-800 hover:bg-red-200'
+                              className={`px-3 py-1.5 rounded-lg font-semibold disabled:opacity-50 ${
+                                u.status === 'active'
+                                  ? 'bg-red-100 text-red-800 hover:bg-red-200'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
                               }`}
                             >
-                              {u.status === 'suspended' ? 'Reactivate' : 'Suspend'}
+                              {u.status === 'active'
+                                ? 'Suspend'
+                                : u.status === 'suspended'
+                                  ? 'Reactivate'
+                                  : 'Approve User'}
                             </button>
                           )}
                         </td>
@@ -1038,6 +1197,120 @@ export const AdminConsolePage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* User & Application Approval Confirmation / Progress Modal */}
+      {approvalModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-[1px] p-4"
+          onClick={() => {
+            if (!modalSubmitting) {
+              setApprovalModal(null);
+              setModalError('');
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="approval-modal-title"
+            aria-busy={modalSubmitting}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+          >
+            <div className="px-6 py-4 bg-[#F8FAFC] border-b border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#005A9C]">
+                  {approvalModal.decisionLabel}
+                </div>
+                <h2 id="approval-modal-title" className="font-heading text-base font-extrabold text-[#1B365D]">
+                  {approvalModal.title}
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close approval modal"
+                disabled={modalSubmitting}
+                onClick={() => {
+                  setApprovalModal(null);
+                  setModalError('');
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <div className="font-heading text-sm font-bold text-[#1B365D]">
+                  {approvalModal.subjectName}
+                </div>
+                <div className="text-slate-600">{approvalModal.subjectMeta}</div>
+              </div>
+
+              <p className="text-slate-600 leading-relaxed">{approvalModal.detailNote}</p>
+
+              {modalSubmitting && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="p-3.5 rounded-xl bg-[#F4F8FC] border border-[#005A9C]/25 space-y-2.5"
+                >
+                  <div className="flex items-center gap-2.5 text-[#1B365D] font-semibold">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#005A9C] shrink-0" />
+                    <span>Updating backend record &amp; permissions...</span>
+                  </div>
+                  <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                    <div className="h-full w-2/3 bg-[#005A9C] rounded-full animate-pulse" />
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Controls are temporarily locked while the server processes this update.
+                  </p>
+                </div>
+              )}
+
+              {modalError && (
+                <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-[#DC2626] font-medium">
+                  {modalError}
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={modalSubmitting}
+                onClick={() => {
+                  setApprovalModal(null);
+                  setModalError('');
+                }}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed min-h-[40px]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={modalSubmitting}
+                onClick={handleConfirmApprovalModal}
+                className={`px-4 py-2 rounded-xl text-white text-xs font-bold inline-flex items-center justify-center gap-2 disabled:opacity-75 disabled:cursor-not-allowed min-h-[40px] min-w-[140px] transition-colors ${
+                  approvalModal.tone === 'danger'
+                    ? 'bg-[#DC2626] hover:bg-[#B91C1C]'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                {modalSubmitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Processing...</span>
+                  </>
+                ) : (
+                  <span>{approvalModal.confirmButtonLabel}</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

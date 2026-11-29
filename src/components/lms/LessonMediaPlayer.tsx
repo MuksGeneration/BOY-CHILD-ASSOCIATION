@@ -39,6 +39,7 @@ export const LessonMediaPlayer: React.FC<LessonMediaPlayerProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const lastSavedBucketRef = useRef<number>(-1);
 
   const [lowBandwidthMode, setLowBandwidthMode] = useState(false);
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
@@ -70,6 +71,7 @@ export const LessonMediaPlayer: React.FC<LessonMediaPlayerProps> = ({
     setNotesUrl(null);
     setMediaNotice(null);
     setIsPlaying(false);
+    lastSavedBucketRef.current = -1;
     setCurrentTime(progress?.lastPositionSeconds || 0);
 
     const resolveAll = async () => {
@@ -274,7 +276,9 @@ export const LessonMediaPlayer: React.FC<LessonMediaPlayerProps> = ({
                 onTimeUpdate={(e) => {
                   const sec = Math.floor(e.currentTarget.currentTime);
                   setCurrentTime(sec);
-                  if (sec > 0 && sec % 15 === 0) {
+                  const bucket = Math.floor(sec / 15);
+                  if (bucket > 0 && bucket !== lastSavedBucketRef.current) {
+                    lastSavedBucketRef.current = bucket;
                     onSaveProgress({
                       lastPositionSeconds: sec,
                       watchedSecondsDelta: 15,
@@ -405,7 +409,9 @@ export const LessonMediaPlayer: React.FC<LessonMediaPlayerProps> = ({
               className="w-full"
               onTimeUpdate={(e) => {
                 const sec = Math.floor(e.currentTarget.currentTime);
-                if (sec > 0 && sec % 15 === 0) {
+                const bucket = Math.floor(sec / 15);
+                if (bucket > 0 && bucket !== lastSavedBucketRef.current) {
+                  lastSavedBucketRef.current = bucket;
                   onSaveProgress({ lastPositionSeconds: sec, watchedSecondsDelta: 15 });
                 }
               }}

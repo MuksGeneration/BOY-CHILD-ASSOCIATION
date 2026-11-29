@@ -70,17 +70,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const profileStatusRef = useRef<ProfileLoadStatus>(profileStatus);
   profileStatusRef.current = profileStatus;
   const syncSeqRef = useRef(0);
+  const connSeqRef = useRef(0);
 
   const checkFirestoreConnectivity = useCallback(async (): Promise<FirestoreDiagnosticResult> => {
+    const seq = ++connSeqRef.current;
     setConnectivityStatus('checking');
     const result = await firebaseService.diagnoseConnectivity();
-    setConnectivityStatus(result.state);
-    setConnectivityLatencyMs(result.latencyMs);
+    if (seq === connSeqRef.current) {
+      setConnectivityStatus(result.state);
+      setConnectivityLatencyMs(result.latencyMs);
+    }
     return result;
   }, []);
 
   const syncFirebaseUserProfile = useCallback(async (fbUser: FirebaseUser): Promise<AppUser | null> => {
     const seq = ++syncSeqRef.current;
+    connSeqRef.current += 1;
     setIsLiveFirebaseUser(true);
     setProfileStatus('loading');
     setProfileError(null);
@@ -89,7 +94,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const loadedProfile = await firebaseService.loadOrEnsureUserProfile(fbUser);
       if (seq !== syncSeqRef.current) return null;
 
+      connSeqRef.current += 1;
       setUser(loadedProfile);
+      mockStore.setCurrentUserRecord(loadedProfile);
       setProfileStatus('ready');
       setProfileError(null);
       setConnectivityStatus('connected');
@@ -97,6 +104,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (err) {
       if (seq !== syncSeqRef.current) return null;
 
+      connSeqRef.current += 1;
       const msg = err instanceof Error ? err.message : String(err || '');
       if (msg.toLowerCase().includes('suspended')) {
         setIsLiveFirebaseUser(false);
@@ -127,9 +135,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const retryProfileLoad = useCallback(async (): Promise<AppUser | null> => {
     if (!auth?.currentUser) return null;
+    setProfileStatus('loading');
+    setProfileError(null);
     await ensureFirestoreNetworkEnabled();
-    await checkFirestoreConnectivity();
-    return syncFirebaseUserProfile(auth.currentUser);
+    const diag = await checkFirestoreConnectivity();
+    const loaded = await syncFirebaseUserProfile(auth.currentUser);
+    if (!loaded && diag.reachable) {
+      setConnectivityStatus(diag.state);
+    }
+    return loaded;
   }, [checkFirestoreConnectivity, syncFirebaseUserProfile]);
 
   useEffect(() => {
@@ -151,6 +165,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } else {
           syncSeqRef.current += 1;
           setIsLiveFirebaseUser(false);
+          mockStore.setCurrentUserRecord(null);
           setUser(null);
           setProfileStatus('idle');
           setProfileError(null);
@@ -198,6 +213,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setProfileStatus('ready');
       setProfileError(null);
       if (!isDemoModeEnabled && auth?.currentUser) {
+        mockStore.setCurrentUserRecord(loggedIn);
         setIsLiveFirebaseUser(true);
         setConnectivityStatus('connected');
       }
@@ -228,6 +244,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setProfileStatus('ready');
       setProfileError(null);
       if (!isDemoModeEnabled && auth?.currentUser) {
+        mockStore.setCurrentUserRecord(loggedIn);
         setIsLiveFirebaseUser(true);
         setConnectivityStatus('connected');
       }
@@ -258,6 +275,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setProfileStatus('ready');
       setProfileError(null);
       if (!isDemoModeEnabled && auth?.currentUser) {
+        mockStore.setCurrentUserRecord(newUser);
         setIsLiveFirebaseUser(true);
         setConnectivityStatus('connected');
       }
@@ -291,6 +309,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signOut = async () => {
     syncSeqRef.current += 1;
     await firebaseService.signOut();
+    mockStore.setCurrentUserRecord(null);
     setIsLiveFirebaseUser(false);
     setProfileError(null);
     if (isDemoModeEnabled) {
