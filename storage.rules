@@ -2,46 +2,147 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
 
+    // Named Firestore database path for cross-service authorization checks
+    function userDocExists() {
+      return firestore.exists(
+        /databases/ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0/documents/users/$(request.auth.uid)
+      );
+    }
+
+    function userDocData() {
+      return firestore.get(
+        /databases/ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0/documents/users/$(request.auth.uid)
+      ).data;
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
 
+    function isNotSuspended() {
+      return isSignedIn()
+        && request.auth.token.get('suspended', false) != true
+        && (!userDocExists() || userDocData().status != 'suspended');
+    }
+
+    function isActiveUser() {
+      return isNotSuspended()
+        && (!userDocExists() || userDocData().status == 'active');
+    }
+
     function isAdmin() {
-      return isSignedIn() && (
-        request.auth.token.role == 'admin'
+      return isNotSuspended() && (
+        request.auth.token.get('role', '') == 'admin'
         || (request.auth.token.email == 'mukuladavid6@gmail.com' && request.auth.token.email_verified == true)
+        || (userDocExists() && userDocData().role == 'admin' && userDocData().status == 'active')
       );
     }
 
     function isSafeguardingLead() {
       return isAdmin()
-        || (isSignedIn() && request.auth.token.role == 'coordinator' && request.auth.token.safeguardingCleared == true);
+        || (isActiveUser() && (
+          (request.auth.token.get('role', '') == 'coordinator' && request.auth.token.get('safeguardingCleared', false) == true)
+          || (userDocExists() && userDocData().role == 'coordinator' && userDocData().status == 'active' && userDocData().get('safeguardingCleared', false) == true)
+        ));
     }
 
     function isCoordinator() {
-      return isAdmin() || (isSignedIn() && request.auth.token.role == 'coordinator');
+      return isAdmin()
+        || (isActiveUser() && (
+          request.auth.token.get('role', '') == 'coordinator'
+          || (userDocExists() && userDocData().role == 'coordinator' && userDocData().status == 'active')
+        ));
     }
 
     function isLearningManager() {
-      return isAdmin() || (isSignedIn() && request.auth.token.role == 'learning_manager');
+      return isAdmin()
+        || (isActiveUser() && (
+          request.auth.token.get('role', '') == 'learning_manager'
+          || (userDocExists() && userDocData().role == 'learning_manager' && userDocData().status == 'active')
+        ));
     }
 
     function isInstructorOrManager() {
       return isLearningManager()
-        || (isSignedIn() && (
-          request.auth.token.role == 'instructor'
-          || (request.auth.token.role == 'mentor' && request.auth.token.instructorAuthorized == true)
+        || (isActiveUser() && (
+          request.auth.token.get('role', '') == 'instructor'
+          || (request.auth.token.get('role', '') == 'mentor' && request.auth.token.get('instructorAuthorized', false) == true)
+          || (userDocExists() && userDocData().status == 'active' && (
+              userDocData().role == 'instructor'
+              || (userDocData().role == 'mentor' && userDocData().get('instructorAuthorized', false) == true)
+            ))
         ));
+    }
+
+    function isVerifiedGuardianOf(userId) {
+      return isActiveUser()
+        && firestore.exists(
+          /databases/ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0/documents/guardianLinks/$(request.auth.uid + '_' + userId)
+        )
+        && firestore.get(
+          /databases/ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0/documents/guardianLinks/$(request.auth.uid + '_' + userId)
+        ).data.status == 'verified';
+    }
+
+    function isCourseInstructor(courseId) {
+      return isLearningManager()
+        || (isInstructorOrManager() && (
+          (firestore.exists(
+            /databases/ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0/documents/instructorAssignments/$(courseId + '_' + request.auth.uid)
+          )
+          && firestore.get(
+            /databases/ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0/documents/instructorAssignments/$(courseId + '_' + request.auth.uid)
+          ).data.status == 'active')
+          || (firestore.exists(
+            /databases/ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0/documents/courses/$(courseId)
+          )
+          && (
+            firestore.get(
+              /databases/ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0/documents/courses/$(courseId)
+            ).data.createdBy == request.auth.uid
+            || (firestore.get(
+              /databases/ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0/documents/courses/$(courseId)
+            ).data.instructorIds is list
+            && request.auth.uid in firestore.get(
+              /databases/ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0/documents/courses/$(courseId)
+            ).data.instructorIds)
+          ))
+        ));
+    }
+
+    function isEnrolledLearner(courseId) {
+      return isActiveUser()
+        && firestore.exists(
+          /databases/ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0/documents/courseEnrollments/$(courseId + '_' + request.auth.uid)
+        )
+        && firestore.get(
+          /databases/ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0/documents/courseEnrollments/$(courseId + '_' + request.auth.uid)
+        ).data.status in ['approved', 'enrolled', 'completed'];
+    }
+
+    function hasUploaderUid() {
+      return request.resource != null
+        && request.resource.metadata != null
+        && request.resource.metadata.uploaderUid == request.auth.uid;
     }
 
     function isSafeImage() {
       return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    function isSafeThumbnailImage() {
+      return request.resource != null
+        && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
-        && request.resource.contentType.matches('image/(jpeg|png|webp|gif)');
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
     }
 
     function isSafeDocument() {
       return request.resource != null
+        && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
         && (request.resource.contentType.matches('image/(jpeg|png|webp)')
             || request.resource.contentType == 'application/pdf');
@@ -49,6 +150,7 @@ service firebase.storage {
 
     function isSafeLmsCourseMedia() {
       return request.resource != null
+        && request.resource.size > 0
         && (
           (request.resource.contentType.matches('video/(mp4|webm|quicktime)') && request.resource.size <= 500 * 1024 * 1024)
           || (request.resource.contentType.matches('audio/(mpeg|mp3|wav|ogg|aac|mp4|webm)') && request.resource.size <= 80 * 1024 * 1024)
@@ -68,6 +170,7 @@ service firebase.storage {
 
     function isSafeSubmissionFile() {
       return request.resource != null
+        && request.resource.size > 0
         && request.resource.size <= 30 * 1024 * 1024
         && (request.resource.contentType == 'application/pdf'
             || request.resource.contentType.matches('image/(jpeg|png|webp)')
@@ -78,88 +181,91 @@ service firebase.storage {
             ]);
     }
 
-    // 1. Private Profile Avatars: NEVER publicly accessible; restricted to owner or safeguarding leads
+    // 1. Private Profile Avatars: NEVER publicly accessible; restricted to owner, verified guardian, or coordinators
     match /avatars/{userId}/{fileName} {
-      allow read: if isSignedIn() && (request.auth.uid == userId || isCoordinator());
-      allow write: if isSignedIn() && request.auth.uid == userId && isSafeImage();
-      allow delete: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow read: if isNotSuspended() && (request.auth.uid == userId || isCoordinator() || isVerifiedGuardianOf(userId));
+      allow write: if isNotSuspended() && request.auth.uid == userId && isSafeImage() && hasUploaderUid();
+      allow delete: if isNotSuspended() && (request.auth.uid == userId || isAdmin());
     }
 
     // 2. Guardian Consent & Member Documents: Private per-user path
     match /documents/{userId}/{fileName} {
-      allow read: if isSignedIn() && (request.auth.uid == userId || isCoordinator());
-      allow write: if isSignedIn() && request.auth.uid == userId && isSafeDocument();
+      allow read: if isNotSuspended() && (request.auth.uid == userId || isCoordinator() || isVerifiedGuardianOf(userId));
+      allow write: if isNotSuspended() && request.auth.uid == userId && isSafeDocument() && hasUploaderUid();
       allow delete: if isAdmin();
     }
 
     // 3. Mentor Application Credentials & Referee Uploads: Strictly applicant & vetting coordinators
     match /mentorApplications/{appId}/{fileName} {
       allow read: if isCoordinator()
-        || (isSignedIn() && resource != null && resource.metadata.uploaderUid == request.auth.uid);
-      allow write: if isSignedIn()
+        || (isNotSuspended() && resource != null && resource.metadata.uploaderUid == request.auth.uid);
+      allow write: if isNotSuspended()
         && isSafeDocument()
-        && request.resource.metadata.uploaderUid == request.auth.uid;
+        && hasUploaderUid();
       allow delete: if isAdmin();
     }
 
     // 4. Partner Verification Documents
     match /partnerApplications/{appId}/{fileName} {
       allow read: if isCoordinator()
-        || (isSignedIn() && resource != null && resource.metadata.uploaderUid == request.auth.uid);
-      allow write: if isSignedIn()
+        || (isNotSuspended() && resource != null && resource.metadata.uploaderUid == request.auth.uid);
+      allow write: if isNotSuspended()
         && isSafeDocument()
-        && request.resource.metadata.uploaderUid == request.auth.uid;
+        && hasUploaderUid();
       allow delete: if isAdmin();
     }
 
     // 5. Confidential Safeguarding Case Attachments: ONLY safeguarding-cleared leads & admins
     match /safeguarding/{caseId}/{fileName} {
       allow read: if isSafeguardingLead();
-      allow write: if isSafeguardingLead() && isSafeDocument();
+      allow write: if isSafeguardingLead() && isSafeDocument() && hasUploaderUid();
       allow delete: if isAdmin();
     }
 
     // 6. Published Learning Resources & CMS Media
     match /learningResources/{resId}/{fileName} {
-      allow read: if isSignedIn();
-      allow write: if isCoordinator() && isSafeDocument();
+      allow read: if isNotSuspended();
+      allow write: if isCoordinator() && isSafeDocument() && hasUploaderUid();
       allow delete: if isAdmin();
     }
 
     match /publicCms/{assetType}/{fileName} {
       allow read: if resource != null && resource.metadata.cmsStatus == 'published';
-      allow write: if isAdmin() && isSafeImage();
+      allow write: if isAdmin() && isSafeImage() && hasUploaderUid();
       allow delete: if isAdmin();
     }
 
-    // 7. LMS Course Thumbnails (signed-in read or published course thumbnail metadata)
+    // 7. LMS Course Thumbnails (signed-in non-suspended read or published thumbnail metadata)
     match /lms/courses/{courseId}/thumbnails/{fileName} {
-      allow read: if isSignedIn() || (resource != null && resource.metadata.cmsStatus == 'published');
-      allow write: if isInstructorOrManager()
-        && isSafeImage()
-        && request.resource.metadata.uploaderUid == request.auth.uid;
+      allow read: if isNotSuspended() || (resource != null && resource.metadata.cmsStatus == 'published');
+      allow write: if isCourseInstructor(courseId)
+        && isSafeThumbnailImage()
+        && hasUploaderUid();
       allow delete: if isLearningManager()
-        || (isInstructorOrManager() && resource != null && resource.metadata.uploaderUid == request.auth.uid);
+        || (isCourseInstructor(courseId) && resource != null && resource.metadata.uploaderUid == request.auth.uid);
     }
 
     // 8. Private LMS Course Media Assets (Videos, PDFs, Slides, Audio, Notes, VTT Captions)
-    // Enrolment/authorized access verified via getAuthorizedMediaUrl Cloud Function or Firestore-authenticated session.
+    // Enrolment or assigned course instructor/manager verified against named Firestore database.
     match /lms/courses/{courseId}/modules/{moduleId}/{fileName} {
-      allow read: if isSignedIn();
-      allow write: if isInstructorOrManager()
+      allow read: if isNotSuspended() && (isEnrolledLearner(courseId) || isCourseInstructor(courseId));
+      allow write: if isCourseInstructor(courseId)
         && isSafeLmsCourseMedia()
-        && request.resource.metadata.uploaderUid == request.auth.uid;
+        && hasUploaderUid();
       allow delete: if isLearningManager()
-        || (isInstructorOrManager() && resource != null && resource.metadata.uploaderUid == request.auth.uid);
+        || (isCourseInstructor(courseId) && resource != null && resource.metadata.uploaderUid == request.auth.uid);
     }
 
     // 9. Private Learner Assignment Submissions
     match /lms/submissions/{courseId}/{userId}/{fileName} {
-      allow read: if isSignedIn() && (request.auth.uid == userId || isInstructorOrManager());
-      allow write: if isSignedIn()
+      allow read: if isNotSuspended()
+        && ((request.auth.uid == userId && isEnrolledLearner(courseId)) || isCourseInstructor(courseId));
+      allow write: if isNotSuspended()
         && request.auth.uid == userId
-        && isSafeSubmissionFile();
-      allow delete: if isLearningManager() || (isSignedIn() && request.auth.uid == userId);
+        && isEnrolledLearner(courseId)
+        && isSafeSubmissionFile()
+        && hasUploaderUid();
+      allow delete: if isLearningManager() || (isNotSuspended() && request.auth.uid == userId);
     }
 
     // Default Deny Everything Else

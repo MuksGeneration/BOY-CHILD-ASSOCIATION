@@ -4,7 +4,7 @@ import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { onCall, onRequest, HttpsError, CallableRequest } from 'firebase-functions/v2/https';
 import { defineSecret } from 'firebase-functions/params';
-import { createHmac, timingSafeEqual, randomInt, randomBytes } from 'crypto';
+import { createHash, createHmac, timingSafeEqual, randomInt, randomBytes } from 'crypto';
 import { z } from 'zod';
 
 initializeApp();
@@ -30,6 +30,56 @@ type UserRole =
 
 const sanitize = (val: string) => val.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
 
+function hashVerificationCode(code: string, salt: string): string {
+  const pepper = process.env.GUARDIAN_LINK_PEPPER || DATABASE_ID;
+  return createHmac('sha256', pepper).update(`${salt}:${code.trim()}`).digest('hex');
+}
+
+function verifyVerificationCodeHash(candidate: string, salt: string, storedHex: string): boolean {
+  const computed = hashVerificationCode(candidate, salt);
+  const a = Buffer.from(computed, 'hex');
+  const b = Buffer.from(storedHex, 'hex');
+  return a.length === b.length && a.length > 0 && timingSafeEqual(a, b);
+}
+
+function hashRateLimitKey(raw: string): string {
+  return createHash('sha256').update(raw).digest('hex').slice(0, 32);
+}
+
+function getCallerRateKey(request: CallableRequest, prefix: string): string {
+  const forwarded = request.rawRequest?.headers?.['x-forwarded-for'];
+  const ip = Array.isArray(forwarded)
+    ? forwarded[0]
+    : typeof forwarded === 'string'
+    ? forwarded.split(',')[0].trim()
+    : request.rawRequest?.ip || 'anonymous';
+  const identity = request.auth?.uid || ip;
+  return `${prefix}_${hashRateLimitKey(identity)}`;
+}
+
+async function updateUserCustomClaims(uid: string, patch: Record<string, unknown>) {
+  try {
+    const existing = await adminAuth.getUser(uid);
+    const merged = { ...(existing.customClaims || {}), ...patch };
+    await adminAuth.setCustomUserClaims(uid, merged);
+  } catch {
+    // Non-fatal if Auth user record is absent in synthetic/test environments
+  }
+}
+
+async function assertMentorOfCircle(circleId: string, uid: string) {
+  const circleSnap = await db.collection('mentorshipCircles').doc(circleId).get();
+  if (!circleSnap.exists) {
+    throw new HttpsError('not-found', 'Mentorship circle not found.');
+  }
+  const c = circleSnap.data()!;
+  const isLead = c.leadMentorId === uid;
+  const isCoMentor = Array.isArray(c.coMentorIds) && c.coMentorIds.includes(uid);
+  if (!isLead && !isCoMentor) {
+    throw new HttpsError('permission-denied', 'Mentors may only act on their assigned mentorship circles.');
+  }
+}
+
 const ugandaPhoneSchema = z.string().transform(sanitize).refine((v) => {
   const cleaned = v.replace(/[\s\-\(\)]/g, '');
   const digits = cleaned.startsWith('+256')
@@ -54,23 +104,36 @@ function normalizePhone(v: string): string {
   return `+256${digits}`;
 }
 
-async function getCallerContext(request: CallableRequest) {
+async function getCallerContext(request: CallableRequest, options: { requireActive?: boolean } = {}) {
   if (!request.auth) {
     throw new HttpsError('unauthenticated', 'Authentication is required.');
   }
+  const { requireActive = true } = options;
   const uid = request.auth.uid;
   const userSnap = await db.collection('users').doc(uid).get();
   const userData = userSnap.data() || {};
-  const tokenRole = (request.auth.token.role as UserRole | undefined) || (userData.role as UserRole | undefined) || 'boy';
-  const status = (userData.status as string | undefined) || 'active';
+  const tokenEmail = typeof request.auth.token.email === 'string' ? request.auth.token.email.toLowerCase() : '';
+  const isBootstrapAdmin = tokenEmail === 'mukuladavid6@gmail.com' && request.auth.token.email_verified === true;
+  const tokenRole =
+    (isBootstrapAdmin ? 'admin' : undefined) ||
+    (userData.role as UserRole | undefined) ||
+    (request.auth.token.role as UserRole | undefined) ||
+    'boy';
+  const status = isBootstrapAdmin
+    ? (userData.status === 'suspended' ? 'suspended' : 'active')
+    : (userData.status as string | undefined) || 'pending_guardian_consent';
 
   if (request.auth.token.suspended === true || status === 'suspended') {
     throw new HttpsError('permission-denied', 'Account is suspended.');
+  }
+  if (requireActive && status !== 'active') {
+    throw new HttpsError('failed-precondition', 'Active verified account status is required for this action.');
   }
 
   return {
     uid,
     role: tokenRole,
+    status,
     fullName: (userData.fullName as string) || request.auth.token.name || 'BCA User',
     safeguardingCleared:
       tokenRole === 'admin' || Boolean(request.auth.token.safeguardingCleared || userData.safeguardingCleared),
@@ -140,6 +203,7 @@ async function checkRateLimit(bucketKey: string, limit: number, windowSeconds: n
 
 // 1. submitMembershipApplication
 export const submitMembershipApplication = onCall(async (request) => {
+  await checkRateLimit(getCallerRateKey(request, 'membership_app'), 5, 3600);
   const schema = z.object({
     fullName: z.string().min(2).max(80).transform(sanitize),
     dateOfBirth: z.string().min(4),
@@ -159,6 +223,18 @@ export const submitMembershipApplication = onCall(async (request) => {
   const ageCategory = d.calculatedAge < 18 ? 'child_5_17' : 'young_adult_18_35';
   if (ageCategory === 'child_5_17' && (!d.guardianName || !d.guardianPhone || !ugandaPhoneSchema.safeParse(d.guardianPhone).success)) {
     throw new HttpsError('failed-precondition', 'Verified guardian details are mandatory for applicants under 18.');
+  }
+
+  if (request.auth?.uid) {
+    const existingPending = await db
+      .collection('membershipApplications')
+      .where('applicantUid', '==', request.auth.uid)
+      .where('status', '==', 'pending')
+      .limit(1)
+      .get();
+    if (!existingPending.empty) {
+      throw new HttpsError('already-exists', 'You already have a pending membership application under review.');
+    }
   }
 
   const applicantUid = request.auth?.uid || `anon_${Date.now()}`;
@@ -260,6 +336,7 @@ export const approveMembershipApplication = onCall(async (request) => {
 export const requestGuardianLink = onCall(async (request) => {
   const caller = await getCallerContext(request);
   assertRole(caller.role, ['guardian', 'coordinator', 'admin']);
+  await checkRateLimit(getCallerRateKey(request, 'guardian_link'), 10, 3600);
   const schema = z.object({
     boyEmailOrUid: z.string().min(3).max(254).transform(sanitize),
     relationship: z.enum(['father', 'mother', 'legal_guardian', 'elder_sibling', 'extended_family', 'other']),
@@ -279,17 +356,25 @@ export const requestGuardianLink = onCall(async (request) => {
     throw new HttpsError('not-found', 'No member record found matching that identifier.');
   }
   const boyDoc = boyQuery.docs[0].data();
+  if (boyDoc.uid === caller.uid) {
+    throw new HttpsError('failed-precondition', 'You cannot request a guardian link to your own account.');
+  }
+
   const verificationCode = `BCA-${randomInt(100000, 1000000)}`;
+  const salt = randomBytes(16).toString('hex');
+  const verificationCodeHash = hashVerificationCode(verificationCode, salt);
   const linkId = `${caller.uid}_${boyDoc.uid}`;
 
-  await db.collection('guardianLinks').doc(linkId).set({
+  const batch = db.batch();
+  batch.set(db.collection('guardianLinks').doc(linkId), {
     id: linkId,
     guardianId: caller.uid,
     guardianName: caller.fullName,
     boyId: boyDoc.uid,
     boyName: boyDoc.fullName || 'Member',
     relationship: parsed.data.relationship,
-    verificationCode,
+    verificationCode: 'DISPATCHED_TO_CHILD',
+    verificationCodeHash,
     verificationMethod: parsed.data.verificationMethod,
     authorityEvidence: parsed.data.authorityEvidence,
     status: 'pending_verification',
@@ -298,7 +383,17 @@ export const requestGuardianLink = onCall(async (request) => {
     createdBy: caller.uid,
   });
 
-  await db.collection('notifications').add({
+  // Server-only secret document (clients denied read/write in firestore.rules)
+  batch.set(db.collection('guardianLinkSecrets').doc(linkId), {
+    linkId,
+    guardianId: caller.uid,
+    boyId: boyDoc.uid,
+    salt,
+    verificationCodeHash,
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+
+  batch.set(db.collection('notifications').doc(), {
     userId: boyDoc.uid,
     title: 'Guardian Link Verification Requested',
     message: `${caller.fullName} requested to link as your ${parsed.data.relationship}. Share code ${verificationCode} only if you recognise this guardian.`,
@@ -307,6 +402,8 @@ export const requestGuardianLink = onCall(async (request) => {
     createdAt: FieldValue.serverTimestamp(),
     createdBy: caller.uid,
   });
+
+  await batch.commit();
 
   await writeAuditLog({
     action: 'GUARDIAN_LINK_REQUESTED',
@@ -317,31 +414,51 @@ export const requestGuardianLink = onCall(async (request) => {
     details: `Pending verification guardian link created for ${boyDoc.uid}`,
   });
 
-  return { linkId, status: 'pending_verification', verificationCode };
+  return { linkId, boyId: boyDoc.uid, status: 'pending_verification', codeDispatched: true };
 });
 
 // 4. verifyGuardianLink
 export const verifyGuardianLink = onCall(async (request) => {
-  const caller = await getCallerContext(request);
+  const caller = await getCallerContext(request, { requireActive: false });
   const schema = z.object({
     linkId: z.string().min(3),
-    verificationCode: z.string().min(6).max(16),
+    verificationCode: z.string().min(6).max(20),
   });
   const parsed = schema.safeParse(request.data);
   if (!parsed.success) throw new HttpsError('invalid-argument', 'Valid link ID and verification code required.');
 
   const linkRef = db.collection('guardianLinks').doc(parsed.data.linkId);
+  const secretRef = db.collection('guardianLinkSecrets').doc(parsed.data.linkId);
+
   await db.runTransaction(async (tx) => {
-    const snap = await tx.get(linkRef);
+    const [snap, secretSnap] = await Promise.all([tx.get(linkRef), tx.get(secretRef)]);
     if (!snap.exists) throw new HttpsError('not-found', 'Link request not found.');
     const data = snap.data()!;
     const isAllowed = caller.role === 'admin' || caller.role === 'coordinator' || data.boyId === caller.uid;
-    if (!isAllowed) throw new HttpsError('permission-denied', 'Only the child member or coordinator can verify this link.');
-    if (data.verificationCode !== parsed.data.verificationCode.trim()) {
+    if (!isAllowed) {
+      throw new HttpsError('permission-denied', 'Only the child member or coordinator can verify this link.');
+    }
+
+    const candidate = parsed.data.verificationCode.trim();
+    let codeMatches = false;
+    if (secretSnap.exists) {
+      const secretData = secretSnap.data()!;
+      codeMatches = verifyVerificationCodeHash(
+        candidate,
+        String(secretData.salt || ''),
+        String(secretData.verificationCodeHash || '')
+      );
+    } else if (data.verificationCode && data.verificationCode !== 'DISPATCHED_TO_CHILD') {
+      codeMatches = data.verificationCode === candidate;
+    }
+
+    if (!codeMatches) {
       throw new HttpsError('failed-precondition', 'Verification code does not match.');
     }
+
     tx.update(linkRef, {
       status: 'verified',
+      verifiedBy: caller.uid,
       verifiedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
@@ -349,6 +466,16 @@ export const verifyGuardianLink = onCall(async (request) => {
       guardianId: data.guardianId,
       updatedAt: FieldValue.serverTimestamp(),
     });
+    const profileSnap = await tx.get(db.collection('memberProfiles').doc(data.boyId));
+    if (profileSnap.exists) {
+      tx.update(profileSnap.ref, {
+        guardianId: data.guardianId,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+    if (secretSnap.exists) {
+      tx.delete(secretRef);
+    }
   });
 
   await writeAuditLog({
@@ -357,7 +484,7 @@ export const verifyGuardianLink = onCall(async (request) => {
     performedByRole: caller.role,
     targetEntity: 'guardianLinks',
     targetId: parsed.data.linkId,
-    details: 'Guardian-child relationship verified with code.',
+    details: 'Guardian-child relationship verified with cryptographic challenge code.',
   });
 
   return { ok: true, status: 'verified' };
@@ -460,22 +587,58 @@ export const withdrawGuardianConsent = onCall(async (request) => {
   }
 
   const consentRef = db.collection('consentRecords').doc();
-  await db.runTransaction(async (tx) => {
-    tx.set(consentRef, {
-      id: consentRef.id,
-      boyId,
-      guardianId: caller.uid,
-      action: 'withdrawn',
-      consentVersion: '2026.1',
-      reason,
-      createdAt: FieldValue.serverTimestamp(),
-      createdBy: caller.uid,
+  const [enrollSnap, membershipSnap, verifSnap, profileSnap] = await Promise.all([
+    db.collection('courseEnrollments').where('userId', '==', boyId).get(),
+    db.collection('circleMemberships').where('userId', '==', boyId).get(),
+    db.collection('membershipVerifications').where('uid', '==', boyId).get(),
+    db.collection('memberProfiles').doc(boyId).get(),
+  ]);
+
+  const batch = db.batch();
+  batch.set(consentRef, {
+    id: consentRef.id,
+    boyId,
+    guardianId: caller.uid,
+    action: 'withdrawn',
+    consentVersion: '2026.1',
+    reason,
+    createdAt: FieldValue.serverTimestamp(),
+    createdBy: caller.uid,
+  });
+  batch.update(db.collection('users').doc(boyId), {
+    status: 'pending_guardian_consent',
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+  if (profileSnap.exists) {
+    batch.update(profileSnap.ref, {
+      guardianConsentVerified: false,
+      status: 'pending_guardian_consent',
+      updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.update(db.collection('users').doc(boyId), {
+  }
+  verifSnap.docs.forEach((docSnap) => {
+    batch.update(docSnap.ref, {
       status: 'pending_guardian_consent',
       updatedAt: FieldValue.serverTimestamp(),
     });
   });
+  enrollSnap.docs.forEach((docSnap) => {
+    const st = String(docSnap.data().status || '');
+    batch.update(docSnap.ref, {
+      guardianConsentVerified: false,
+      ...(st === 'enrolled' || st === 'approved' ? { status: 'pending' } : {}),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  });
+  membershipSnap.docs.forEach((docSnap) => {
+    if (docSnap.data().status === 'active') {
+      batch.update(docSnap.ref, {
+        status: 'paused',
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+  });
+  await batch.commit();
 
   await writeAuditLog({
     action: 'GUARDIAN_CONSENT_WITHDRAWN',
@@ -483,7 +646,7 @@ export const withdrawGuardianConsent = onCall(async (request) => {
     performedByRole: caller.role,
     targetEntity: 'users',
     targetId: boyId,
-    details: `Guardian withdrew consent: ${reason}`,
+    details: `Guardian withdrew consent and paused minor access (${enrollSnap.size} enrolments, ${membershipSnap.size} circle memberships): ${reason}`,
   });
 
   return { consentId: consentRef.id, childStatus: 'pending_guardian_consent' };
@@ -491,6 +654,7 @@ export const withdrawGuardianConsent = onCall(async (request) => {
 
 // 7. submitMentorApplication
 export const submitMentorApplication = onCall(async (request) => {
+  await checkRateLimit(getCallerRateKey(request, 'mentor_app'), 5, 3600);
   const schema = z.object({
     fullName: z.string().min(2).max(80).transform(sanitize),
     email: z.string().email().max(254).transform((v) => v.toLowerCase()),
@@ -506,6 +670,9 @@ export const submitMentorApplication = onCall(async (request) => {
   const parsed = schema.safeParse(request.data);
   if (!parsed.success) throw new HttpsError('invalid-argument', parsed.error.issues[0]?.message || 'Invalid mentor application.');
   const d = parsed.data;
+  if (normalizePhone(d.referee1Phone) === normalizePhone(d.referee2Phone)) {
+    throw new HttpsError('invalid-argument', 'Two distinct community referee phone numbers are required.');
+  }
   const uid = request.auth?.uid || `mentor_cand_${Date.now()}`;
 
   const appRef = db.collection('mentorApplications').doc();
@@ -618,7 +785,7 @@ export const approveMentorApplication = onCall(async (request) => {
 
   if (parsed.data.decision === 'approved' && appData.applicantUid && !String(appData.applicantUid).startsWith('mentor_cand_')) {
     await db.collection('users').doc(appData.applicantUid).set({ role: 'mentor', status: 'active', updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-    await adminAuth.setCustomUserClaims(appData.applicantUid, { role: 'mentor' }).catch(() => undefined);
+    await updateUserCustomClaims(appData.applicantUid, { role: 'mentor', suspended: false });
   }
 
   await writeAuditLog({
@@ -635,6 +802,7 @@ export const approveMentorApplication = onCall(async (request) => {
 
 // 10. submitPartnerApplication
 export const submitPartnerApplication = onCall(async (request) => {
+  await checkRateLimit(getCallerRateKey(request, 'partner_app'), 5, 3600);
   const schema = z.object({
     orgName: z.string().min(3).max(120).transform(sanitize),
     orgType: z.enum(['school', 'church', 'business', 'ngo', 'community_cbo']),
@@ -770,10 +938,7 @@ export const recordAttendance = onCall(async (request) => {
 
   const d = parsed.data;
   if (caller.role === 'mentor') {
-    const circleSnap = await db.collection('mentorshipCircles').doc(d.circleId).get();
-    if (!circleSnap.exists || circleSnap.data()?.leadMentorId !== caller.uid) {
-      throw new HttpsError('permission-denied', 'Mentors may only record attendance for their assigned circles.');
-    }
+    await assertMentorOfCircle(d.circleId, caller.uid);
   }
 
   const recordId = `${d.sessionId}_${d.memberId}`;
@@ -791,8 +956,8 @@ export const recordAttendance = onCall(async (request) => {
 
 // 14. submitConcernReport
 export const submitConcernReport = onCall(async (request) => {
-  const rateKey = request.auth?.uid || 'public_intake';
-  await checkRateLimit(`concern_${rateKey}`, 8, 3600);
+  await checkRateLimit(getCallerRateKey(request, 'concern'), 8, 3600);
+  await checkRateLimit('concern_global', 200, 3600);
 
   const schema = z.object({
     isAnonymous: z.boolean(),
@@ -848,7 +1013,7 @@ export const submitConcernReport = onCall(async (request) => {
   await batch.commit();
   await writeAuditLog({
     action: 'SAFEGUARDING_CONCERN_FILED',
-    performedBy: d.isAnonymous ? 'Anonymous' : d.reporterName || 'Signed Reporter',
+    performedBy: d.isAnonymous ? 'Anonymous Reporter' : 'Authenticated Reporter',
     performedByRole: 'confidential',
     targetEntity: 'safeguardingCases',
     targetId: caseRef.id,
@@ -961,13 +1126,11 @@ export const assignUserRole = onCall(async (request) => {
     instructorAuthorized: canInstruct,
     updatedAt: FieldValue.serverTimestamp(),
   });
-  await adminAuth
-    .setCustomUserClaims(targetUid, {
-      role: newRole,
-      safeguardingCleared: cleared,
-      instructorAuthorized: canInstruct,
-    })
-    .catch(() => undefined);
+  await updateUserCustomClaims(targetUid, {
+    role: newRole,
+    safeguardingCleared: cleared,
+    instructorAuthorized: canInstruct,
+  });
 
   await writeAuditLog({
     action: 'USER_ROLE_ASSIGNED',
@@ -994,20 +1157,60 @@ export const suspendUserAccount = onCall(async (request) => {
   if (!parsed.success) throw new HttpsError('invalid-argument', 'Reason required to change suspension status.');
 
   const { targetUid, suspend, reason } = parsed.data;
+  if (targetUid === caller.uid && suspend) {
+    throw new HttpsError('failed-precondition', 'Administrators cannot suspend their own active account.');
+  }
+
   const nextStatus = suspend ? 'suspended' : 'active';
   const targetUserSnap = await db.collection('users').doc(targetUid).get();
   const targetData = targetUserSnap.data() || {};
-  await db.collection('users').doc(targetUid).update({
-    status: nextStatus,
-    suspensionReason: suspend ? reason : null,
-    updatedAt: FieldValue.serverTimestamp(),
+
+  const [profileSnap, verifSnap, membershipSnap, enrollSnap] = await Promise.all([
+    db.collection('memberProfiles').doc(targetUid).get(),
+    db.collection('membershipVerifications').where('uid', '==', targetUid).get(),
+    db.collection('circleMemberships').where('userId', '==', targetUid).get(),
+    db.collection('courseEnrollments').where('userId', '==', targetUid).get(),
+  ]);
+
+  const batch = db.batch();
+  batch.set(
+    db.collection('users').doc(targetUid),
+    {
+      status: nextStatus,
+      suspensionReason: suspend ? reason : null,
+      updatedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true }
+  );
+  if (profileSnap.exists) {
+    batch.update(profileSnap.ref, { status: nextStatus, updatedAt: FieldValue.serverTimestamp() });
+  }
+  verifSnap.docs.forEach((docSnap) => {
+    batch.update(docSnap.ref, { status: nextStatus, updatedAt: FieldValue.serverTimestamp() });
   });
-  await adminAuth.setCustomUserClaims(targetUid, {
+  if (suspend) {
+    membershipSnap.docs.forEach((docSnap) => {
+      batch.update(docSnap.ref, { status: 'paused', updatedAt: FieldValue.serverTimestamp() });
+    });
+    enrollSnap.docs.forEach((docSnap) => {
+      const st = String(docSnap.data().status || '');
+      if (st === 'enrolled' || st === 'approved' || st === 'pending') {
+        batch.update(docSnap.ref, { status: 'suspended', updatedAt: FieldValue.serverTimestamp() });
+      }
+    });
+  }
+  await batch.commit();
+
+  await updateUserCustomClaims(targetUid, {
     role: targetData.role || 'boy',
     safeguardingCleared: Boolean(targetData.safeguardingCleared),
+    instructorAuthorized: Boolean(targetData.instructorAuthorized),
     suspended: suspend,
-  }).catch(() => undefined);
+  });
   await adminAuth.updateUser(targetUid, { disabled: suspend }).catch(() => undefined);
+  if (suspend) {
+    await adminAuth.revokeRefreshTokens(targetUid).catch(() => undefined);
+  }
 
   await writeAuditLog({
     action: suspend ? 'USER_SUSPENDED' : 'USER_REACTIVATED',
@@ -1023,7 +1226,7 @@ export const suspendUserAccount = onCall(async (request) => {
 
 // 19. exportUserData (DPPA Subject Access Request)
 export const exportUserData = onCall(async (request) => {
-  const caller = await getCallerContext(request);
+  const caller = await getCallerContext(request, { requireActive: false });
   const schema = z.object({ targetUid: z.string().optional() });
   const parsed = schema.safeParse(request.data || {});
   const targetUid = parsed.success && parsed.data.targetUid ? parsed.data.targetUid : caller.uid;
@@ -1061,7 +1264,7 @@ export const exportUserData = onCall(async (request) => {
 
 // 20. requestAccountDeletion
 export const requestAccountDeletion = onCall(async (request) => {
-  const caller = await getCallerContext(request);
+  const caller = await getCallerContext(request, { requireActive: false });
   const schema = z.object({
     targetUid: z.string().optional(),
     reason: z.string().min(5).max(300).transform(sanitize),
@@ -1097,7 +1300,8 @@ export const requestAccountDeletion = onCall(async (request) => {
 
 // 21. subscribeNewsletter
 export const subscribeNewsletter = onCall(async (request) => {
-  await checkRateLimit('newsletter_public', 25, 3600);
+  await checkRateLimit(getCallerRateKey(request, 'newsletter'), 10, 3600);
+  await checkRateLimit('newsletter_global', 250, 3600);
   const schema = z.object({
     email: z.string().email().max(254).transform((v) => v.toLowerCase()),
     consentGiven: z.literal(true),
@@ -1208,6 +1412,7 @@ export const addSafeguardingFollowUp = onCall(async (request) => {
 
 // 25. registerForEvent
 export const registerForEvent = onCall(async (request) => {
+  await checkRateLimit(getCallerRateKey(request, 'event_reg'), 10, 3600);
   const schema = z.object({
     eventId: z.string().min(1),
     attendeeName: z.string().min(2).max(80).transform(sanitize),
@@ -1218,6 +1423,18 @@ export const registerForEvent = onCall(async (request) => {
   if (!parsed.success) throw new HttpsError('invalid-argument', 'Valid event registration details required.');
 
   const { eventId, attendeeName, attendeeEmail, district } = parsed.data;
+  if (request.auth?.uid) {
+    const existing = await db
+      .collection('eventRegistrations')
+      .where('eventId', '==', eventId)
+      .where('userId', '==', request.auth.uid)
+      .limit(1)
+      .get();
+    if (!existing.empty) {
+      throw new HttpsError('already-exists', 'You are already registered for this event.');
+    }
+  }
+
   const confirmationCode = `BCA-EVT-${randomInt(1000, 10000)}`;
   const regRef = db.collection('eventRegistrations').doc();
 
@@ -1272,7 +1489,8 @@ export const recordEventAttendance = onCall(async (request) => {
 
 // 27. submitContactMessage
 export const submitContactMessage = onCall(async (request) => {
-  await checkRateLimit('contact_public', 20, 3600);
+  await checkRateLimit(getCallerRateKey(request, 'contact'), 10, 3600);
+  await checkRateLimit('contact_global', 200, 3600);
   const schema = z.object({
     fullName: z.string().min(2).max(80).transform(sanitize),
     email: z.string().email().max(254).transform((v) => v.toLowerCase()),
@@ -1315,10 +1533,7 @@ export const submitProgressReport = onCall(async (request) => {
   if (!parsed.success) throw new HttpsError('invalid-argument', parsed.error.issues[0]?.message || 'Invalid progress report.');
 
   if (caller.role === 'mentor') {
-    const circleSnap = await db.collection('mentorshipCircles').doc(parsed.data.circleId).get();
-    if (!circleSnap.exists || circleSnap.data()?.leadMentorId !== caller.uid) {
-      throw new HttpsError('permission-denied', 'Mentors may only submit progress reports for their assigned circle.');
-    }
+    await assertMentorOfCircle(parsed.data.circleId, caller.uid);
   }
 
   const ref = db.collection('progressReports').doc();
@@ -1456,7 +1671,8 @@ async function getZoomAccessToken(): Promise<string> {
   );
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
-    throw new HttpsError('unavailable', `Zoom OAuth authentication failed (${response.status}): ${errText.slice(0, 180)}`);
+    console.error('Zoom OAuth token error:', response.status, errText.slice(0, 200));
+    throw new HttpsError('unavailable', 'Zoom OAuth service is temporarily unavailable.');
   }
   const payload = (await response.json()) as { access_token: string; expires_in: number };
   cachedZoomToken = {
@@ -1767,7 +1983,8 @@ export const testZoomConnection = onCall(
     });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      throw new HttpsError('failed-precondition', `Zoom host verification failed (${res.status}): ${body.slice(0, 160)}`);
+      console.error('Zoom host verification error:', res.status, body.slice(0, 200));
+      throw new HttpsError('failed-precondition', 'Unable to verify the configured Zoom host account.');
     }
     const zoomUser = (await res.json()) as { first_name?: string; last_name?: string; email?: string };
     const displayName = [zoomUser.first_name, zoomUser.last_name].filter(Boolean).join(' ') || zoomUser.email || hostUser;
@@ -1862,7 +2079,8 @@ export const createZoomMeeting = onCall(
       });
       if (!zoomRes.ok) {
         const errBody = await zoomRes.text().catch(() => '');
-        throw new HttpsError('unavailable', `Zoom API failed to create meeting (${zoomRes.status}): ${errBody.slice(0, 180)}`);
+        console.error('Zoom create meeting error:', zoomRes.status, errBody.slice(0, 200));
+        throw new HttpsError('unavailable', 'Zoom meeting provisioning failed. Please retry or use a fallback link.');
       }
       const created = (await zoomRes.json()) as {
         id: number | string;
@@ -1987,7 +2205,7 @@ export const updateZoomMeeting = onCall(
       const mSnap = await mRef.get();
       if (mSnap.exists && mSnap.data()?.mode === 'zoom_api' && areZoomSecretsConfigured()) {
         const token = await getZoomAccessToken();
-        await fetch(`https://api.zoom.us/v2/meetings/${encodeURIComponent(mSnap.data()!.zoomMeetingId)}`, {
+        const patchRes = await fetch(`https://api.zoom.us/v2/meetings/${encodeURIComponent(mSnap.data()!.zoomMeetingId)}`, {
           method: 'PATCH',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1997,6 +2215,11 @@ export const updateZoomMeeting = onCall(
             timezone: 'Africa/Kampala',
           }),
         });
+        if (!patchRes.ok) {
+          const patchErr = await patchRes.text().catch(() => '');
+          console.error('Zoom update meeting error:', patchRes.status, patchErr.slice(0, 200));
+          throw new HttpsError('unavailable', 'Unable to update the Zoom meeting schedule.');
+        }
       }
       await mRef.update({
         topic: nextTitle,
@@ -2201,6 +2424,11 @@ export const processZoomWebhook = onRequest(
 
     const signature = String(req.headers['x-zm-signature'] || '');
     const timestamp = String(req.headers['x-zm-request-timestamp'] || '');
+    const tsNum = Number(timestamp);
+    if (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {
+      res.status(401).json({ error: 'Expired or invalid Zoom webhook timestamp.' });
+      return;
+    }
     const rawBody = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(body);
     const expectedSig = `v0=${createHmac('sha256', secretToken).update(`v0:${timestamp}:${rawBody}`).digest('hex')}`;
 
@@ -2383,13 +2611,11 @@ export const assignCourseInstructor = onCall(async (request) => {
 
   if (targetUser.role === 'mentor' && authorizeMentorForInstruction) {
     await targetUserSnap.ref.update({ instructorAuthorized: true, updatedAt: FieldValue.serverTimestamp() });
-    await adminAuth
-      .setCustomUserClaims(instructorUid, {
-        role: targetUser.role,
-        safeguardingCleared: Boolean(targetUser.safeguardingCleared),
-        instructorAuthorized: true,
-      })
-      .catch(() => undefined);
+    await updateUserCustomClaims(instructorUid, {
+      role: targetUser.role,
+      safeguardingCleared: Boolean(targetUser.safeguardingCleared),
+      instructorAuthorized: true,
+    });
   }
 
   const courseData = courseSnap.data()!;
@@ -2686,6 +2912,9 @@ export const submitAssessmentAttempt = onCall(async (request) => {
   ]);
   if (!assessmentSnap.exists) throw new HttpsError('not-found', 'Assessment not found.');
   const assessment = assessmentSnap.data()!;
+  if (assessment.courseId !== courseId || assessment.status !== 'published') {
+    throw new HttpsError('failed-precondition', 'Assessment is not published for this course.');
+  }
   const maxAttempts = Number(assessment.maxAttempts || 3);
   if (prevAttemptsSnap.size >= maxAttempts) {
     throw new HttpsError('failed-precondition', `Maximum attempt limit (${maxAttempts}) reached.`);
@@ -2793,15 +3022,38 @@ export const gradeAssignmentSubmission = onCall(async (request) => {
 export const issueCourseCertificate = onCall(async (request) => {
   const caller = await getCallerContext(request);
   assertRole(caller.role, ['learning_manager', 'admin']);
-  const schema = z.object({ courseId: z.string().min(1), userId: z.string().min(1) });
+  const schema = z.object({
+    courseId: z.string().min(1),
+    userId: z.string().min(1),
+    overrideIncomplete: z.boolean().default(false),
+    overrideReason: z.string().max(300).transform(sanitize).optional(),
+  });
   const parsed = schema.safeParse(request.data);
   if (!parsed.success) throw new HttpsError('invalid-argument', 'courseId and userId required.');
 
-  const [courseSnap, userSnap] = await Promise.all([
+  const [courseSnap, userSnap, enrollSnap] = await Promise.all([
     db.collection('courses').doc(parsed.data.courseId).get(),
     db.collection('users').doc(parsed.data.userId).get(),
+    db.collection('courseEnrollments').doc(`${parsed.data.courseId}_${parsed.data.userId}`).get(),
   ]);
   if (!courseSnap.exists || !userSnap.exists) throw new HttpsError('not-found', 'Course or learner not found.');
+  if (!enrollSnap.exists) {
+    throw new HttpsError('failed-precondition', 'Learner is not enrolled in this course.');
+  }
+
+  const enrollData = enrollSnap.data()!;
+  const hasCompleted =
+    enrollData.status === 'completed' ||
+    (Number(enrollData.progressPercent || 0) >= 100 && enrollData.allAssessmentsPassed === true);
+
+  if (!hasCompleted) {
+    if (!parsed.data.overrideIncomplete || !parsed.data.overrideReason || parsed.data.overrideReason.length < 5) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Learner has not completed all required lessons and assessments. Provide an audited override reason if issuing early.'
+      );
+    }
+  }
 
   const courseData = courseSnap.data()!;
   const userData = userSnap.data()!;
@@ -2843,12 +3095,14 @@ export const issueCourseCertificate = onCall(async (request) => {
   });
 
   await writeAuditLog({
-    action: 'LMS_CERTIFICATE_ISSUED',
+    action: hasCompleted ? 'LMS_CERTIFICATE_ISSUED' : 'LMS_CERTIFICATE_ISSUED_OVERRIDE',
     performedBy: caller.fullName,
     performedByRole: caller.role,
     targetEntity: 'certificates',
     targetId: certificateNumber,
-    details: `Issued certificate ${certificateNumber} for course ${courseData.title}`,
+    details: hasCompleted
+      ? `Issued certificate ${certificateNumber} for course ${courseData.title}`
+      : `Audited completion override certificate ${certificateNumber} for ${courseData.title}: ${parsed.data.overrideReason}`,
   });
 
   return { certificateNumber, qrToken };

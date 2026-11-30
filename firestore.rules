@@ -2,8 +2,13 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
     // =========================================================================
-    // HELPER FUNCTIONS (Eight Pillars Hardening)
+    // HELPER FUNCTIONS (Eight Pillars Hardened RBAC & Validation)
     // =========================================================================
 
     function isSignedIn() {
@@ -22,72 +27,16 @@ service cloud.firestore {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isBoundedList(val, maxItems) {
+      return val is list && val.size() <= maxItems;
+    }
+
     function getUserDoc() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
-    }
-
-    function isBootstrapAdmin() {
-      return isSignedIn()
-        && request.auth.token.email == 'mukuladavid6@gmail.com'
-        && request.auth.token.email_verified == true;
-    }
-
-    function isAdmin() {
-      return isBootstrapAdmin()
-        || (isSignedIn() && request.auth.token.role == 'admin')
-        || (isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && getUserDoc().role == 'admin'
-            && getUserDoc().status == 'active');
-    }
-
-    function isCoordinator() {
-      return isAdmin()
-        || (isSignedIn() && request.auth.token.role == 'coordinator')
-        || (isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && getUserDoc().role == 'coordinator'
-            && getUserDoc().status == 'active');
-    }
-
-    function isSafeguardingCleared() {
-      return isAdmin()
-        || (isSignedIn() && request.auth.token.safeguardingCleared == true)
-        || (isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && getUserDoc().role == 'coordinator'
-            && getUserDoc().status == 'active'
-            && getUserDoc().safeguardingCleared == true);
-    }
-
-    function isMentor() {
-      return isSignedIn() && (
-        request.auth.token.role == 'mentor'
-        || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && getUserDoc().role == 'mentor'
-            && getUserDoc().status == 'active')
-      );
-    }
-
-    function isGuardian() {
-      return isSignedIn() && (
-        request.auth.token.role == 'guardian'
-        || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && getUserDoc().role == 'guardian'
-            && getUserDoc().status == 'active')
-      );
-    }
-
-    function isPartner() {
-      return isSignedIn() && (
-        request.auth.token.role == 'partner'
-        || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && getUserDoc().role == 'partner'
-            && getUserDoc().status == 'active')
-      );
-    }
-
-    function isActiveAccount() {
-      return isSignedIn()
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && getUserDoc().status == 'active';
     }
 
     function isNotSuspended() {
@@ -97,30 +46,117 @@ service cloud.firestore {
             || getUserDoc().status != 'suspended');
     }
 
+    function isActiveAccount() {
+      return isNotSuspended()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getUserDoc().status == 'active';
+    }
+
+    function isBootstrapAdmin() {
+      return isNotSuspended()
+        && request.auth.token.email == 'mukuladavid6@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin()
+        || (isNotSuspended() && (
+            (request.auth.token.get('role', '') == 'admin'
+             && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) || getUserDoc().status == 'active'))
+            || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                && getUserDoc().role == 'admin'
+                && getUserDoc().status == 'active')
+        ));
+    }
+
+    function isCoordinator() {
+      return isAdmin()
+        || (isNotSuspended() && (
+            (request.auth.token.get('role', '') == 'coordinator'
+             && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) || getUserDoc().status == 'active'))
+            || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                && getUserDoc().role == 'coordinator'
+                && getUserDoc().status == 'active')
+        ));
+    }
+
+    function isSafeguardingCleared() {
+      return isAdmin()
+        || (isNotSuspended() && (
+            (request.auth.token.get('safeguardingCleared', false) == true
+             && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) || getUserDoc().status == 'active'))
+            || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                && getUserDoc().role == 'coordinator'
+                && getUserDoc().status == 'active'
+                && getUserDoc().get('safeguardingCleared', false) == true)
+        ));
+    }
+
+    function isMentor() {
+      return isNotSuspended() && (
+        (request.auth.token.get('role', '') == 'mentor'
+         && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) || getUserDoc().status == 'active'))
+        || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && getUserDoc().role == 'mentor'
+            && getUserDoc().status == 'active')
+      );
+    }
+
+    function isGuardian() {
+      return isNotSuspended() && (
+        (request.auth.token.get('role', '') == 'guardian'
+         && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) || getUserDoc().status == 'active'))
+        || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && getUserDoc().role == 'guardian'
+            && getUserDoc().status == 'active')
+      );
+    }
+
+    function isPartner() {
+      return isNotSuspended() && (
+        (request.auth.token.get('role', '') == 'partner'
+         && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) || getUserDoc().status == 'active'))
+        || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && getUserDoc().role == 'partner'
+            && getUserDoc().status == 'active')
+      );
+    }
+
     function isVerifiedGuardianOf(boyId) {
       return isGuardian()
+        && isValidId(boyId)
         && exists(/databases/$(database)/documents/guardianLinks/$(request.auth.uid + '_' + boyId))
         && get(/databases/$(database)/documents/guardianLinks/$(request.auth.uid + '_' + boyId)).data.status == 'verified';
     }
 
     function isLearningManager() {
       return isAdmin()
-        || (isSignedIn() && request.auth.token.role == 'learning_manager')
-        || (isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && getUserDoc().role == 'learning_manager'
-            && getUserDoc().status == 'active');
+        || (isNotSuspended() && (
+            (request.auth.token.get('role', '') == 'learning_manager'
+             && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) || getUserDoc().status == 'active'))
+            || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                && getUserDoc().role == 'learning_manager'
+                && getUserDoc().status == 'active')
+        ));
     }
 
     function isInstructor() {
       return isLearningManager()
-        || (isSignedIn() && (
-          request.auth.token.role == 'instructor'
-          || (request.auth.token.role == 'mentor' && request.auth.token.get('instructorAuthorized', false) == true)
-          || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
-              && getUserDoc().status == 'active'
-              && (getUserDoc().role == 'instructor'
-                  || (getUserDoc().role == 'mentor' && getUserDoc().get('instructorAuthorized', false) == true)))
+        || (isNotSuspended() && (
+            ((request.auth.token.get('role', '') == 'instructor'
+              || (request.auth.token.get('role', '') == 'mentor' && request.auth.token.get('instructorAuthorized', false) == true))
+             && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) || getUserDoc().status == 'active'))
+            || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                && getUserDoc().status == 'active'
+                && (getUserDoc().role == 'instructor'
+                    || (getUserDoc().role == 'mentor' && getUserDoc().get('instructorAuthorized', false) == true)))
         ));
+    }
+
+    function isCoursePublished(courseId) {
+      return isValidId(courseId)
+        && exists(/databases/$(database)/documents/courses/$(courseId))
+        && get(/databases/$(database)/documents/courses/$(courseId)).data.status == 'published';
     }
 
     function isAssignedInstructor(courseId) {
@@ -136,7 +172,7 @@ service cloud.firestore {
     }
 
     function isEnrolledInCourse(courseId) {
-      return isSignedIn()
+      return isActiveAccount()
         && isValidId(courseId)
         && exists(/databases/$(database)/documents/courseEnrollments/$(courseId + '_' + request.auth.uid))
         && get(/databases/$(database)/documents/courseEnrollments/$(courseId + '_' + request.auth.uid)).data.status in ['approved', 'enrolled', 'completed'];
@@ -144,11 +180,151 @@ service cloud.firestore {
 
     function isMentorOfCircle(circleId) {
       return isMentor()
-        && circleId is string
+        && isValidId(circleId)
         && exists(/databases/$(database)/documents/mentorshipCircles/$(circleId))
         && (get(/databases/$(database)/documents/mentorshipCircles/$(circleId)).data.leadMentorId == request.auth.uid
             || (get(/databases/$(database)/documents/mentorshipCircles/$(circleId)).data.coMentorIds is list
                 && request.auth.uid in get(/databases/$(database)/documents/mentorshipCircles/$(circleId)).data.coMentorIds));
+    }
+
+    // =========================================================================
+    // VALIDATION BLUEPRINTS
+    // =========================================================================
+
+    function isValidUserPayload(data) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'status', 'createdAt', 'updatedAt', 'createdBy'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'fullName', 'phone', 'role', 'status', 'ageCategory',
+          'safeguardingCleared', 'instructorAuthorized', 'instructorBio', 'instructorSpecialty',
+          'assignedCaseIds', 'membershipNumber', 'membershipIssuedAt', 'membershipQrToken',
+          'emailVerified', 'district', 'town', 'calculatedAge', 'guardianId', 'guardianName',
+          'guardianPhone', 'circleId', 'schoolOrOccupation', 'interests', 'avatarUrl',
+          'suspensionReason', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isValidId(data.uid)
+        && isNonEmptyString(data.email, 3, 254)
+        && isNonEmptyString(data.fullName, 2, 80)
+        && data.role in ['boy', 'guardian', 'mentor', 'partner', 'coordinator', 'instructor', 'learning_manager', 'admin']
+        && data.status in ['active', 'pending_guardian_consent', 'pending_vetting', 'suspended']
+        && isOptionalString(data, 'phone', 30)
+        && isOptionalString(data, 'district', 60)
+        && isOptionalString(data, 'town', 80)
+        && isOptionalString(data, 'schoolOrOccupation', 120)
+        && isOptionalString(data, 'avatarUrl', 1024)
+        && isOptionalString(data, 'suspensionReason', 300)
+        && (!('interests' in data) || isBoundedList(data.interests, 15));
+    }
+
+    function isValidMemberProfile(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'ageCategory', 'district', 'createdAt', 'updatedAt', 'createdBy'])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'ageCategory', 'calculatedAge', 'status', 'district', 'town',
+          'schoolOrOccupation', 'interests', 'avatarUrl', 'circleId', 'guardianId',
+          'guardianConsentVerified', 'membershipNumber', 'achievements', 'attendanceCount',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isValidId(data.uid)
+        && isNonEmptyString(data.fullName, 2, 80)
+        && data.ageCategory in ['child_5_17', 'young_adult_18_35']
+        && isNonEmptyString(data.district, 2, 60)
+        && isOptionalString(data, 'town', 80)
+        && isOptionalString(data, 'schoolOrOccupation', 120)
+        && isOptionalString(data, 'avatarUrl', 1024)
+        && (!('calculatedAge' in data) || (data.calculatedAge is number && data.calculatedAge >= 5 && data.calculatedAge <= 35))
+        && (!('interests' in data) || isBoundedList(data.interests, 15))
+        && (!('achievements' in data) || isBoundedList(data.achievements, 50));
+    }
+
+    function isValidGuardianLink(data) {
+      return data.keys().hasAll(['guardianId', 'boyId', 'verificationMethod', 'status', 'createdAt', 'updatedAt', 'createdBy'])
+        && data.keys().hasOnly([
+          'id', 'guardianId', 'guardianName', 'guardianPhone', 'boyId', 'boyName',
+          'relationship', 'verificationCode', 'verificationCodeHash', 'verificationMethod',
+          'authorityEvidence', 'verifiedBy', 'status', 'verifiedAt', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isValidId(data.guardianId)
+        && isValidId(data.boyId)
+        && data.verificationMethod in ['child_code_confirmation', 'coordinator_id_check', 'guardian_sms_otp', 'school_patron_attestation']
+        && data.status in ['pending_verification', 'verified', 'revoked']
+        && isOptionalString(data, 'guardianName', 80)
+        && isOptionalString(data, 'boyName', 80)
+        && isOptionalString(data, 'authorityEvidence', 240);
+    }
+
+    function isValidConcernReport(data) {
+      return data.keys().hasAll(['isAnonymous', 'district', 'concernCategory', 'urgency', 'details', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'refNumber', 'isAnonymous', 'reporterName', 'reporterPhone', 'reporterUid',
+          'district', 'concernCategory', 'urgency', 'details', 'triageNotes',
+          'assignedLeadId', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.isAnonymous is bool
+        && isNonEmptyString(data.district, 2, 60)
+        && isNonEmptyString(data.concernCategory, 2, 60)
+        && data.urgency in ['low', 'medium', 'high', 'immediate']
+        && isNonEmptyString(data.details, 10, 2000)
+        && data.status in ['new', 'under_review', 'investigating', 'escalated', 'resolved']
+        && isOptionalString(data, 'reporterName', 80)
+        && isOptionalString(data, 'reporterPhone', 30)
+        && isOptionalString(data, 'triageNotes', 1000);
+    }
+
+    function isValidEventRegistration(data) {
+      return data.keys().hasAll(['eventId', 'attendeeName', 'district', 'confirmationCode', 'attendanceStatus', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'eventId', 'userId', 'attendeeName', 'attendeeEmail', 'attendeeRole',
+          'district', 'confirmationCode', 'attendanceStatus', 'markedBy', 'registeredAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.eventId)
+        && isNonEmptyString(data.attendeeName, 2, 80)
+        && isNonEmptyString(data.district, 2, 60)
+        && isNonEmptyString(data.confirmationCode, 4, 40)
+        && data.attendanceStatus in ['registered', 'present', 'absent', 'excused']
+        && isOptionalString(data, 'attendeeEmail', 254);
+    }
+
+    function isValidQuestion(data) {
+      return data.keys().hasAll(['circleId', 'userId', 'question', 'isModerated', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'circleId', 'userId', 'authorAlias', 'isAnonymous', 'category',
+          'question', 'mentorReply', 'repliedByMentorName', 'repliedAt', 'isModerated',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.circleId)
+        && isValidId(data.userId)
+        && isNonEmptyString(data.question, 10, 1000)
+        && data.isModerated is bool
+        && isOptionalString(data, 'mentorReply', 2000)
+        && isOptionalString(data, 'authorAlias', 80);
+    }
+
+    function isValidCourse(data) {
+      return data.keys().hasAll(['title', 'category', 'level', 'learningFormat', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'title', 'description', 'thumbnailUrl', 'category', 'learningObjectives',
+          'targetAudience', 'ageEligibility', 'level', 'durationHours', 'prerequisites',
+          'instructorIds', 'instructorNames', 'learningFormat', 'startDate', 'endDate',
+          'enrolmentCapacity', 'enrolledCount', 'status', 'approvalNotes', 'approvedBy',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.title, 3, 160)
+        && isNonEmptyString(data.category, 2, 80)
+        && data.level in ['beginner', 'intermediate', 'advanced']
+        && data.learningFormat in ['self_paced', 'instructor_led', 'blended']
+        && data.status in ['draft', 'pending_approval', 'published', 'unpublished', 'archived']
+        && isValidId(data.createdBy)
+        && (!('instructorIds' in data) || isBoundedList(data.instructorIds, 20));
+    }
+
+    function isValidLearningNotification(data) {
+      return data.keys().hasAll(['userId', 'title', 'message', 'category', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'courseId', 'sessionId', 'title', 'message', 'category', 'reminderLeadTime', 'read', 'createdAt'])
+        && isValidId(data.userId)
+        && isNonEmptyString(data.title, 2, 160)
+        && isNonEmptyString(data.message, 2, 1000)
+        && data.category in ['enrolment', 'live_class_reminder', 'assessment', 'certificate', 'announcement']
+        && data.read is bool
+        && (!('courseId' in data) || isValidId(data.courseId));
     }
 
     // =========================================================================
@@ -160,116 +336,129 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 1. USERS COLLECTION (Strict RBAC & Self-Privilege Lock)
+    // 1. USERS COLLECTION (Strict RBAC, Suspension Lock & Self-Privilege Lock)
     // =========================================================================
     match /users/{uid} {
       allow get: if isOwner(uid) || isCoordinator() || isVerifiedGuardianOf(uid);
-      allow list: if isCoordinator();
+      allow list: if isCoordinator() || isLearningManager();
 
       allow create: if isAdmin() || (
         isOwner(uid)
         && isValidId(uid)
-        && request.resource.data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'status', 'createdAt', 'updatedAt', 'createdBy'])
+        && isValidUserPayload(request.resource.data)
         && request.resource.data.uid == uid
         && request.resource.data.createdBy == uid
         && request.resource.data.role in ['boy', 'guardian']
         && request.resource.data.status in ['active', 'pending_guardian_consent']
         && (!('safeguardingCleared' in request.resource.data) || request.resource.data.safeguardingCleared == false)
+        && (!('instructorAuthorized' in request.resource.data) || request.resource.data.instructorAuthorized == false)
         && !('assignedCaseIds' in request.resource.data)
-        && isNonEmptyString(request.resource.data.fullName, 2, 80)
-        && isNonEmptyString(request.resource.data.email, 3, 254)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
       );
 
-      allow update: if (
+      allow update: if isAdmin() || (
         isOwner(uid)
         && isNotSuspended()
+        && isValidId(uid)
+        && isValidUserPayload(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'fullName', 'district', 'town', 'schoolOrOccupation', 'interests', 'avatarUrl', 'updatedAt'
+        ])
         && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email == resource.data.email
         && request.resource.data.role == resource.data.role
         && request.resource.data.status == resource.data.status
-        && request.resource.data.get('safeguardingCleared', false) == resource.data.get('safeguardingCleared', false)
-        && request.resource.data.get('instructorAuthorized', false) == resource.data.get('instructorAuthorized', false)
-        && request.resource.data.get('assignedCaseIds', []) == resource.data.get('assignedCaseIds', [])
-        && request.resource.data.get('membershipNumber', null) == resource.data.get('membershipNumber', null)
-        && request.resource.data.get('membershipQrToken', null) == resource.data.get('membershipQrToken', null)
-        && (!('avatarUrl' in request.resource.data) || (request.resource.data.avatarUrl is string && request.resource.data.avatarUrl.size() <= 1024))
-        && (!('district' in request.resource.data) || isNonEmptyString(request.resource.data.district, 2, 60))
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.updatedAt == request.time
-      ) || isAdmin();
+      );
 
       allow delete: if isAdmin();
     }
 
     // =========================================================================
-    // 2. MEMBER PROFILES (No Public Minor Directory)
+    // 2. MEMBER PROFILES (Assigned Circle Isolation & No Minor Enumeration)
     // =========================================================================
     match /memberProfiles/{memberId} {
       allow get: if isOwner(memberId)
         || isCoordinator()
         || isVerifiedGuardianOf(memberId)
-        || (isMentor() && resource.data.circleId != null && isMentorOfCircle(resource.data.circleId));
+        || (isMentor() && resource.data.circleId is string && isMentorOfCircle(resource.data.circleId));
 
-      // Minors must never appear in general searchable directories
+      // Minors never appear in unrestricted directories; mentors only list profiles in assigned circles
       allow list: if isCoordinator()
-        || (isMentor() && resource.data.circleId != null)
-        || (isGuardian() && resource.data.guardianId == request.auth.uid)
-        || (isSignedIn() && resource.data.uid == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.uid == request.auth.uid)
+        || (isGuardian() && resource.data.guardianId == request.auth.uid && resource.data.get('status', '') == 'active')
+        || (isMentor() && resource.data.circleId is string && isMentorOfCircle(resource.data.circleId));
 
       allow create: if (isOwner(memberId) || isCoordinator())
+        && isNotSuspended()
         && isValidId(memberId)
+        && isValidMemberProfile(request.resource.data)
         && request.resource.data.uid == memberId
-        && request.resource.data.ageCategory in ['child_5_17', 'young_adult_18_35']
-        && isNonEmptyString(request.resource.data.fullName, 2, 80)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
 
-      allow update: if (
+      allow update: if isCoordinator() || (
         isOwner(memberId)
         && isNotSuspended()
+        && isValidId(memberId)
+        && isValidMemberProfile(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'fullName', 'district', 'town', 'schoolOrOccupation', 'interests', 'avatarUrl', 'updatedAt'
+        ])
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.ageCategory == resource.data.ageCategory
-        && request.resource.data.get('circleId', null) == resource.data.get('circleId', null)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.updatedAt == request.time
-      ) || isCoordinator();
+      );
 
       allow delete: if isAdmin();
     }
 
     // =========================================================================
-    // 3. GUARDIAN LINKS (Verified Relationship Enforcement)
+    // 3. GUARDIAN LINKS & SECRETS (Verified Relationship Enforcement)
     // =========================================================================
     match /guardianLinks/{linkId} {
       allow get: if isCoordinator()
-        || (isSignedIn() && (resource.data.guardianId == request.auth.uid || resource.data.boyId == request.auth.uid));
+        || (isSignedIn() && isNotSuspended() && (resource.data.guardianId == request.auth.uid || resource.data.boyId == request.auth.uid));
 
       allow list: if isCoordinator()
-        || (isSignedIn() && resource.data.guardianId == request.auth.uid)
-        || (isSignedIn() && resource.data.boyId == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.guardianId == request.auth.uid)
+        || (isSignedIn() && isNotSuspended() && resource.data.boyId == request.auth.uid);
 
-      // Guardians cannot create an instant 'verified' link without verification
       allow create: if (
         isCoordinator()
         || (isGuardian()
             && request.resource.data.guardianId == request.auth.uid
+            && request.resource.data.createdBy == request.auth.uid
             && request.resource.data.status == 'pending_verification'
-            && request.resource.data.verificationMethod in ['child_code_confirmation', 'coordinator_id_check', 'guardian_sms_otp', 'school_patron_attestation']
-            && isNonEmptyString(request.resource.data.verificationCode, 6, 12))
+            && (!('verificationCode' in request.resource.data) || isNonEmptyString(request.resource.data.verificationCode, 6, 16)))
       )
       && isValidId(linkId)
+      && isValidGuardianLink(request.resource.data)
       && request.resource.data.createdAt == request.time
       && request.resource.data.updatedAt == request.time;
 
-      allow update: if isCoordinator()
+      allow update: if isValidId(linkId) && (
+        (isCoordinator() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'verifiedBy', 'verifiedAt', 'updatedAt']))
         || (isOwner(resource.data.boyId)
+            && isNotSuspended()
             && resource.data.status == 'pending_verification'
             && request.resource.data.status == 'verified'
             && request.resource.data.verificationCode == resource.data.verificationCode
-            && request.resource.data.updatedAt == request.time);
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'verificationCode', 'verifiedBy', 'verifiedAt', 'updatedAt'])
+            && request.resource.data.updatedAt == request.time)
+      );
 
       allow delete: if isAdmin();
+    }
+
+    // Backend Cloud Functions Admin SDK ONLY (holds hashed/salted link verification codes)
+    match /guardianLinkSecrets/{linkId} {
+      allow read, write: if false;
     }
 
     // =========================================================================
@@ -277,20 +466,23 @@ service cloud.firestore {
     // =========================================================================
     match /consentRecords/{consentId} {
       allow get: if isCoordinator()
-        || (isSignedIn() && (resource.data.guardianId == request.auth.uid || resource.data.boyId == request.auth.uid));
+        || (isSignedIn() && isNotSuspended() && (resource.data.guardianId == request.auth.uid || resource.data.boyId == request.auth.uid));
 
       allow list: if isCoordinator()
-        || (isSignedIn() && resource.data.guardianId == request.auth.uid)
-        || (isSignedIn() && resource.data.boyId == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.guardianId == request.auth.uid)
+        || (isSignedIn() && isNotSuspended() && resource.data.boyId == request.auth.uid);
 
       allow create: if (
         isCoordinator()
         || (isVerifiedGuardianOf(request.resource.data.boyId)
             && request.resource.data.guardianId == request.auth.uid
+            && request.resource.data.createdBy == request.auth.uid
             && request.resource.data.verificationMethod in ['child_code_confirmation', 'coordinator_id_check', 'guardian_sms_otp', 'school_patron_attestation']
             && isNonEmptyString(request.resource.data.authorityEvidence, 4, 240))
       )
       && isValidId(consentId)
+      && isValidId(request.resource.data.boyId)
+      && isValidId(request.resource.data.guardianId)
       && request.resource.data.action in ['granted', 'withdrawn']
       && isNonEmptyString(request.resource.data.consentVersion, 1, 20)
       && request.resource.data.createdAt == request.time;
@@ -303,10 +495,10 @@ service cloud.firestore {
     // =========================================================================
     match /membershipApplications/{appId} {
       allow get: if isCoordinator()
-        || (isSignedIn() && resource.data.applicantUid == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.applicantUid == request.auth.uid);
 
       allow list: if isCoordinator()
-        || (isSignedIn() && resource.data.applicantUid == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.applicantUid == request.auth.uid);
 
       allow create: if isValidId(appId)
         && request.resource.data.status == 'pending'
@@ -315,10 +507,16 @@ service cloud.firestore {
         && request.resource.data.calculatedAge >= 5
         && request.resource.data.calculatedAge <= 35
         && isNonEmptyString(request.resource.data.fullName, 2, 80)
+        && isNonEmptyString(request.resource.data.district, 2, 60)
+        && (!isSignedIn() || request.resource.data.get('applicantUid', request.auth.uid) == request.auth.uid)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
 
-      allow update: if isCoordinator();
+      allow update: if isCoordinator()
+        && isValidId(appId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewNotes', 'updatedAt'])
+        && request.resource.data.status in ['pending', 'approved', 'rejected']
+        && request.resource.data.updatedAt == request.time;
       allow delete: if isAdmin();
     }
 
@@ -327,36 +525,46 @@ service cloud.firestore {
     // =========================================================================
     match /mentorApplications/{appId} {
       allow get: if isCoordinator()
-        || (isSignedIn() && resource.data.applicantUid == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.applicantUid == request.auth.uid);
 
       allow list: if isCoordinator()
-        || (isSignedIn() && resource.data.applicantUid == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.applicantUid == request.auth.uid);
 
       allow create: if isValidId(appId)
         && request.resource.data.status == 'pending_vetting'
         && isNonEmptyString(request.resource.data.fullName, 2, 80)
         && isNonEmptyString(request.resource.data.email, 3, 254)
+        && (!isSignedIn() || request.resource.data.get('applicantUid', request.auth.uid) == request.auth.uid)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
 
-      allow update: if isCoordinator();
+      allow update: if isCoordinator()
+        && isValidId(appId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'dbsSafeguardingCheck', 'vettedBy', 'updatedAt'])
+        && request.resource.data.status in ['pending_vetting', 'approved', 'declined']
+        && request.resource.data.updatedAt == request.time;
       allow delete: if isAdmin();
     }
 
     match /mentorReferees/{refId} {
       allow get: if isCoordinator()
-        || (isSignedIn() && resource.data.mentorUid == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.mentorUid == request.auth.uid);
 
       allow list: if isCoordinator()
-        || (isSignedIn() && resource.data.mentorUid == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.mentorUid == request.auth.uid);
 
       allow create: if isValidId(refId)
         && request.resource.data.status == 'pending'
         && isNonEmptyString(request.resource.data.name, 2, 80)
+        && isNonEmptyString(request.resource.data.phone, 7, 25)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
 
-      allow update: if isCoordinator();
+      allow update: if isCoordinator()
+        && isValidId(refId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'verifiedBy', 'notes', 'updatedAt'])
+        && request.resource.data.status in ['pending', 'verified', 'flagged']
+        && request.resource.data.updatedAt == request.time;
       allow delete: if isAdmin();
     }
 
@@ -366,35 +574,47 @@ service cloud.firestore {
     match /partners/{partnerId} {
       allow get: if (resource.data.status == 'verified')
         || isCoordinator()
-        || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.ownerUid == request.auth.uid);
 
       allow list: if resource.data.status == 'verified'
         || isCoordinator()
-        || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.ownerUid == request.auth.uid);
 
-      allow create: if isCoordinator()
-        || (isPartner() && request.resource.data.ownerUid == request.auth.uid && request.resource.data.status == 'pending');
+      allow create: if isValidId(partnerId) && (
+        isCoordinator()
+        || (isPartner() && request.resource.data.ownerUid == request.auth.uid && request.resource.data.status == 'pending')
+      );
 
-      allow update: if isCoordinator()
-        || (isPartner() && resource.data.ownerUid == request.auth.uid && request.resource.data.status == resource.data.status);
+      allow update: if isValidId(partnerId) && (
+        isCoordinator()
+        || (isPartner()
+            && resource.data.ownerUid == request.auth.uid
+            && request.resource.data.ownerUid == resource.data.ownerUid
+            && request.resource.data.status == resource.data.status)
+      );
 
       allow delete: if isAdmin();
     }
 
     match /partnerApplications/{appId} {
       allow get: if isCoordinator()
-        || (isSignedIn() && resource.data.applicantUid == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.applicantUid == request.auth.uid);
 
       allow list: if isCoordinator()
-        || (isSignedIn() && resource.data.applicantUid == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.applicantUid == request.auth.uid);
 
       allow create: if isValidId(appId)
         && request.resource.data.status == 'pending'
         && isNonEmptyString(request.resource.data.orgName, 2, 120)
+        && (!isSignedIn() || request.resource.data.get('applicantUid', request.auth.uid) == request.auth.uid)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
 
-      allow update: if isCoordinator();
+      allow update: if isCoordinator()
+        && isValidId(appId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt'])
+        && request.resource.data.status in ['pending', 'approved', 'declined']
+        && request.resource.data.updatedAt == request.time;
       allow delete: if isAdmin();
     }
 
@@ -402,8 +622,8 @@ service cloud.firestore {
     // 10. MENTORSHIP CIRCLES & 11. CIRCLE MEMBERSHIPS
     // =========================================================================
     match /mentorshipCircles/{circleId} {
-      allow read: if (resource.data.status in ['active', 'forming', 'full']) || isSignedIn();
-      allow create, update: if isCoordinator();
+      allow read: if (resource.data.status in ['active', 'forming', 'full']) || isCoordinator() || isMentor();
+      allow create, update: if isCoordinator() && isValidId(circleId);
       allow delete: if isAdmin();
     }
 
@@ -414,8 +634,8 @@ service cloud.firestore {
         || isMentorOfCircle(resource.data.circleId);
 
       allow list: if isCoordinator()
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
-        || (isMentor() && resource.data.leadMentorId == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid)
+        || (isMentor() && resource.data.circleId is string && isMentorOfCircle(resource.data.circleId));
 
       allow create, update, delete: if isCoordinator();
     }
@@ -425,23 +645,23 @@ service cloud.firestore {
     // =========================================================================
     match /programmes/{progId} {
       allow read: if resource.data.status == 'published' || isAdmin() || isCoordinator();
-      allow write: if isAdmin();
+      allow write: if isAdmin() && isValidId(progId);
     }
 
     match /events/{eventId} {
       allow read: if resource.data.status == 'published' || isAdmin() || isCoordinator() || isPartner();
-      allow create: if isCoordinator() || isPartner();
-      allow update, delete: if isAdmin() || isCoordinator();
+      allow create: if isValidId(eventId) && (isCoordinator() || isPartner());
+      allow update, delete: if (isAdmin() || isCoordinator()) && isValidId(eventId);
     }
 
     match /learningResources/{resourceId} {
       allow read: if resource.data.status == 'published' || isAdmin() || isCoordinator() || isMentor();
-      allow write: if isAdmin() || isCoordinator();
+      allow write: if (isAdmin() || isCoordinator()) && isValidId(resourceId);
     }
 
     match /announcements/{annId} {
       allow read: if resource.data.status == 'published' || isAdmin();
-      allow write: if isAdmin();
+      allow write: if isAdmin() && isValidId(annId);
     }
 
     // =========================================================================
@@ -454,13 +674,15 @@ service cloud.firestore {
         || isMentorOfCircle(resource.data.circleId);
 
       allow list: if isCoordinator()
-        || (isSignedIn() && resource.data.memberId == request.auth.uid)
-        || (isMentor() && resource.data.mentorId == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.memberId == request.auth.uid)
+        || (isMentor() && resource.data.mentorId == request.auth.uid && isMentorOfCircle(resource.data.circleId));
 
-      allow create, update: if isCoordinator()
+      allow create, update: if isValidId(recordId) && (
+        isCoordinator()
         || (isMentorOfCircle(request.resource.data.circleId)
             && request.resource.data.mentorId == request.auth.uid
-            && request.resource.data.status in ['present', 'absent', 'excused']);
+            && request.resource.data.status in ['present', 'absent', 'excused'])
+      );
 
       allow delete: if isAdmin();
     }
@@ -469,13 +691,15 @@ service cloud.firestore {
     // 17. NOTIFICATIONS (Per-User Isolated, Zero Safeguarding Text)
     // =========================================================================
     match /notifications/{notifId} {
-      allow get: if isCoordinator() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isCoordinator());
-      allow create: if isCoordinator();
+      allow get: if isCoordinator() || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid);
+      allow list: if isCoordinator() || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid);
+      allow create: if isCoordinator() && isValidId(notifId);
       allow update: if isSignedIn()
+        && isNotSuspended()
         && resource.data.userId == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
-      allow delete: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && request.resource.data.read is bool;
+      allow delete: if isAdmin() || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid);
     }
 
     // =========================================================================
@@ -483,16 +707,17 @@ service cloud.firestore {
     // =========================================================================
     match /concernReports/{reportId} {
       allow create: if isValidId(reportId)
-        && request.resource.data.isAnonymous is bool
-        && isNonEmptyString(request.resource.data.district, 2, 60)
-        && isNonEmptyString(request.resource.data.concernCategory, 2, 60)
-        && request.resource.data.urgency in ['low', 'medium', 'high', 'immediate']
-        && isNonEmptyString(request.resource.data.details, 10, 2000)
+        && isValidConcernReport(request.resource.data)
         && request.resource.data.status == 'new'
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
 
-      allow read, update: if isSafeguardingCleared();
+      allow read: if isSafeguardingCleared();
+      allow update: if isSafeguardingCleared()
+        && isValidId(reportId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'triageNotes', 'assignedLeadId', 'updatedAt'])
+        && request.resource.data.status in ['new', 'under_review', 'investigating', 'escalated', 'resolved']
+        && request.resource.data.updatedAt == request.time;
       allow delete: if isAdmin();
     }
 
@@ -502,20 +727,16 @@ service cloud.firestore {
     match /safeguardingCases/{caseId} {
       allow get: if isSafeguardingCleared();
       allow list: if isSafeguardingCleared();
-      allow create, update: if isSafeguardingCleared();
+      allow create, update: if isSafeguardingCleared() && isValidId(caseId);
       allow delete: if isAdmin();
     }
 
     // =========================================================================
-    // 20. AUDIT LOGS (Append-Only Immutable Security Ledger)
+    // 20. AUDIT LOGS (Server-Only Append; Read Strictly Admin; Zero Client Writes)
     // =========================================================================
     match /auditLogs/{logId} {
       allow read: if isAdmin();
-      allow create: if isCoordinator()
-        && isValidId(logId)
-        && isNonEmptyString(request.resource.data.action, 2, 80)
-        && request.resource.data.timestamp == request.time;
-      allow update, delete: if false;
+      allow create, update, delete: if false;
     }
 
     // =========================================================================
@@ -523,71 +744,104 @@ service cloud.firestore {
     // =========================================================================
     match /systemSettings/{settingId} {
       allow read: if resource.data.status == 'published' || isAdmin();
-      allow write: if isAdmin();
+      allow write: if isAdmin() && isValidId(settingId);
     }
 
     // =========================================================================
     // CIRCLE SESSIONS, GOALS & SUPERVISED Q&A THREADS
     // =========================================================================
     match /sessions/{sessionId} {
-      allow read: if isSignedIn();
-      allow create, update: if isCoordinator() || isMentorOfCircle(request.resource.data.circleId);
+      allow get: if isCoordinator()
+        || (isMentor() && resource.data.circleId is string && isMentorOfCircle(resource.data.circleId))
+        || (isActiveAccount() && resource.data.circleId is string && getUserDoc().get('circleId', '') == resource.data.circleId);
+
+      allow list: if isCoordinator()
+        || (isMentor() && resource.data.circleId is string && isMentorOfCircle(resource.data.circleId))
+        || (isActiveAccount() && resource.data.circleId is string && getUserDoc().get('circleId', '') == resource.data.circleId);
+
+      allow create, update: if isValidId(sessionId)
+        && (isCoordinator() || isMentorOfCircle(request.resource.data.circleId));
       allow delete: if isAdmin() || isCoordinator();
     }
 
     match /goals/{goalId} {
       allow get: if isCoordinator()
-        || isOwner(resource.data.userId)
+        || (isOwner(resource.data.userId) && isNotSuspended())
         || isVerifiedGuardianOf(resource.data.userId)
-        || (resource.data.circleId != null && isMentorOfCircle(resource.data.circleId));
+        || (resource.data.circleId is string && isMentorOfCircle(resource.data.circleId));
 
       allow list: if isCoordinator()
-        || (isSignedIn() && resource.data.userId == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid);
 
-      allow create: if isActiveAccount()
+      allow create: if isValidId(goalId)
+        && isActiveAccount()
         && request.resource.data.userId == request.auth.uid
+        && isNonEmptyString(request.resource.data.title, 2, 160)
+        && request.resource.data.progress is number
         && request.resource.data.progress >= 0
         && request.resource.data.progress <= 100
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
 
-      allow update: if (isOwner(resource.data.userId) && isActiveAccount())
-        || isCoordinator();
+      allow update: if isCoordinator() || (
+        isOwner(resource.data.userId)
+        && isActiveAccount()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['progress', 'completed', 'title', 'updatedAt'])
+        && request.resource.data.progress is number
+        && request.resource.data.progress >= 0
+        && request.resource.data.progress <= 100
+        && request.resource.data.updatedAt == request.time
+      );
 
-      allow delete: if isOwner(resource.data.userId) || isAdmin();
+      allow delete: if (isOwner(resource.data.userId) && isNotSuspended()) || isAdmin();
     }
 
     match /questions/{questionId} {
       allow get: if isCoordinator()
-        || isOwner(resource.data.userId)
+        || (isOwner(resource.data.userId) && isNotSuspended())
         || isMentorOfCircle(resource.data.circleId);
 
       allow list: if isCoordinator()
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
-        || isMentor();
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid)
+        || (isMentor() && resource.data.circleId is string && isMentorOfCircle(resource.data.circleId));
 
       // Blocked for under-18 pending consent or suspended accounts
-      allow create: if isActiveAccount()
+      allow create: if isValidId(questionId)
+        && isActiveAccount()
+        && isValidQuestion(request.resource.data)
         && request.resource.data.userId == request.auth.uid
-        && isNonEmptyString(request.resource.data.question, 10, 1000)
         && request.resource.data.createdAt == request.time;
 
-      allow update: if isCoordinator() || isMentorOfCircle(resource.data.circleId);
+      allow update: if isValidId(questionId)
+        && isValidQuestion(request.resource.data)
+        && (isCoordinator() || isMentorOfCircle(resource.data.circleId))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'mentorReply', 'repliedByMentorName', 'repliedAt', 'isModerated', 'updatedAt'
+        ])
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.circleId == resource.data.circleId
+        && request.resource.data.question == resource.data.question
+        && request.resource.data.updatedAt == request.time;
+
       allow delete: if isCoordinator() || isAdmin();
     }
 
     // Newsletter & DPPA Data Requests (Subcollections / Dedicated Intakes)
     match /newsletterSubscribers/{subId} {
       allow create: if isValidId(subId)
+        && request.resource.data.keys().hasAll(['email', 'consentGiven', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['email', 'district', 'consentGiven', 'createdAt'])
         && request.resource.data.consentGiven == true
-        && isNonEmptyString(request.resource.data.email, 3, 254);
+        && isNonEmptyString(request.resource.data.email, 3, 254)
+        && request.resource.data.createdAt == request.time;
       allow read, update, delete: if isAdmin();
     }
 
     match /dataProtectionRequests/{reqId} {
-      allow get: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow get: if isAdmin() || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid);
+      allow list: if isAdmin() || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid);
       allow create: if isSignedIn()
+        && isNotSuspended()
         && isValidId(reqId)
         && request.resource.data.userId == request.auth.uid
         && request.resource.data.type in ['export', 'correction', 'deletion']
@@ -595,6 +849,8 @@ service cloud.firestore {
         && isNonEmptyString(request.resource.data.reason, 5, 500)
         && request.resource.data.createdAt == request.time;
       allow update: if isAdmin()
+        && isValidId(reqId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAt', 'resolutionNotes'])
         && request.resource.data.userId == resource.data.userId
         && request.resource.data.type == resource.data.type
         && request.resource.data.status in ['pending', 'completed', 'held_for_safeguarding', 'rejected']
@@ -626,6 +882,7 @@ service cloud.firestore {
       allow update: if isCoordinator()
         && isValidId(msgId)
         && isValidContactMessage(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'handledBy', 'updatedAt'])
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time;
       allow delete: if isAdmin();
@@ -647,10 +904,9 @@ service cloud.firestore {
 
     match /progressReports/{reportId} {
       allow get: if isCoordinator()
-        || (isSignedIn() && resource.data.mentorId == request.auth.uid)
-        || isMentorOfCircle(resource.data.circleId);
+        || (isMentor() && resource.data.mentorId == request.auth.uid && isMentorOfCircle(resource.data.circleId));
       allow list: if isCoordinator()
-        || (isMentor() && resource.data.mentorId == request.auth.uid);
+        || (isMentor() && resource.data.mentorId == request.auth.uid && isMentorOfCircle(resource.data.circleId));
       allow create: if isValidId(reportId)
         && isValidProgressReport(request.resource.data)
         && (isCoordinator() || (isMentorOfCircle(request.resource.data.circleId) && request.resource.data.mentorId == request.auth.uid))
@@ -670,30 +926,32 @@ service cloud.firestore {
     match /membershipVerifications/{cardNumber} {
       allow get: if isValidId(cardNumber) && request.time != null;
       allow list: if isCoordinator() || isAdmin();
-      allow create, update: if isCoordinator() || isAdmin();
+      allow create, update: if (isCoordinator() || isAdmin()) && isValidId(cardNumber);
       allow delete: if isAdmin();
     }
 
     // =========================================================================
-    // 23. EVENT REGISTRATIONS & ATTENDANCE CHECK-IN
+    // 23. EVENT REGISTRATIONS & ATTENDANCE CHECK-IN (Coordinators & Owners Only)
     // =========================================================================
     match /eventRegistrations/{regId} {
       allow get: if isCoordinator()
-        || isMentor()
-        || (isSignedIn() && resource.data.userId == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid);
 
       allow list: if isCoordinator()
-        || isMentor()
-        || (isSignedIn() && resource.data.userId == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid);
 
       allow create: if isValidId(regId)
-        && isNonEmptyString(request.resource.data.eventId, 1, 128)
-        && isNonEmptyString(request.resource.data.attendeeName, 2, 80)
+        && isValidEventRegistration(request.resource.data)
         && request.resource.data.attendanceStatus == 'registered'
+        && (!isSignedIn() || request.resource.data.get('userId', request.auth.uid) == request.auth.uid)
         && request.resource.data.createdAt == request.time;
 
-      allow update: if isCoordinator() || isMentor();
-      allow delete: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow update: if isCoordinator()
+        && isValidId(regId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['attendanceStatus', 'markedBy', 'updatedAt'])
+        && request.resource.data.attendanceStatus in ['registered', 'present', 'absent', 'excused']
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isAdmin() || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid);
     }
 
     // =========================================================================
@@ -710,15 +968,13 @@ service cloud.firestore {
 
       allow create: if isValidId(courseId)
         && isInstructor()
-        && isNonEmptyString(request.resource.data.title, 3, 160)
-        && request.resource.data.level in ['beginner', 'intermediate', 'advanced']
-        && request.resource.data.learningFormat in ['self_paced', 'instructor_led', 'blended']
+        && isValidCourse(request.resource.data)
         && request.resource.data.status in ['draft', 'pending_approval']
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
 
-      allow update: if isValidId(courseId) && (
+      allow update: if isValidId(courseId) && isValidCourse(request.resource.data) && (
         isLearningManager()
         || (isAssignedInstructor(courseId)
             && request.resource.data.status in ['draft', 'pending_approval', resource.data.status]
@@ -732,7 +988,7 @@ service cloud.firestore {
     }
 
     match /courseModules/{moduleId} {
-      allow get: if resource.data.status == 'published'
+      allow get: if (resource.data.status == 'published' && isCoursePublished(resource.data.courseId))
         || isLearningManager()
         || isAssignedInstructor(resource.data.courseId);
 
@@ -744,12 +1000,15 @@ service cloud.firestore {
         && isAssignedInstructor(request.resource.data.courseId)
         && isNonEmptyString(request.resource.data.title, 2, 160)
         && request.resource.data.status in ['draft', 'published']
+        && (request.resource.data.status == 'draft' || isLearningManager() || isCoursePublished(request.resource.data.courseId))
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
 
       allow update: if isValidId(moduleId)
         && isAssignedInstructor(resource.data.courseId)
         && request.resource.data.courseId == resource.data.courseId
+        && request.resource.data.status in ['draft', 'published']
+        && (request.resource.data.status == 'draft' || isLearningManager() || isCoursePublished(resource.data.courseId))
         && request.resource.data.updatedAt == request.time;
 
       allow delete: if isLearningManager() || isAssignedInstructor(resource.data.courseId);
@@ -805,10 +1064,10 @@ service cloud.firestore {
 
     match /instructorAssignments/{assignId} {
       allow get: if isLearningManager()
-        || (isSignedIn() && resource.data.instructorUid == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.instructorUid == request.auth.uid);
 
       allow list: if isLearningManager()
-        || (isSignedIn() && resource.data.instructorUid == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.instructorUid == request.auth.uid);
 
       allow create, update, delete: if isLearningManager();
     }
@@ -819,18 +1078,19 @@ service cloud.firestore {
     match /courseEnrollments/{enrollId} {
       allow get: if isLearningManager()
         || isAssignedInstructor(resource.data.courseId)
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid)
         || isVerifiedGuardianOf(resource.data.userId);
 
       allow list: if isLearningManager()
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
-        || (isSignedIn() && isGuardian() && resource.data.guardianId == request.auth.uid)
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid)
+        || (isGuardian() && resource.data.guardianId == request.auth.uid && resource.data.get('guardianConsentVerified', false) == true)
         || isAssignedInstructor(resource.data.courseId);
 
       allow create: if isValidId(enrollId) && (
         isLearningManager()
         || (isActiveAccount()
             && enrollId == request.resource.data.courseId + '_' + request.auth.uid
+            && isCoursePublished(request.resource.data.courseId)
             && request.resource.data.userId == request.auth.uid
             && (!request.resource.data.isMinor || request.resource.data.guardianConsentVerified == true)
             && request.resource.data.status in ['pending', 'enrolled']
@@ -854,11 +1114,11 @@ service cloud.firestore {
     match /lessonProgress/{progressId} {
       allow get: if isLearningManager()
         || isAssignedInstructor(resource.data.courseId)
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid)
         || isVerifiedGuardianOf(resource.data.userId);
 
       allow list: if isLearningManager()
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid)
         || isAssignedInstructor(resource.data.courseId);
 
       allow create, update: if isValidId(progressId) && (
@@ -912,11 +1172,11 @@ service cloud.firestore {
     match /assessmentAttempts/{attemptId} {
       allow get: if isLearningManager()
         || isAssignedInstructor(resource.data.courseId)
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid)
         || isVerifiedGuardianOf(resource.data.userId);
 
       allow list: if isLearningManager()
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid)
         || isAssignedInstructor(resource.data.courseId);
 
       allow create: if isValidId(attemptId)
@@ -931,10 +1191,10 @@ service cloud.firestore {
     match /assignmentSubmissions/{subId} {
       allow get: if isLearningManager()
         || isAssignedInstructor(resource.data.courseId)
-        || (isSignedIn() && resource.data.userId == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid);
 
       allow list: if isLearningManager()
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid)
         || isAssignedInstructor(resource.data.courseId);
 
       allow create: if isValidId(subId)
@@ -985,11 +1245,11 @@ service cloud.firestore {
     match /sessionAttendance/{attId} {
       allow get: if isLearningManager()
         || isAssignedInstructor(resource.data.courseId)
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid)
         || isVerifiedGuardianOf(resource.data.userId);
 
       allow list: if isLearningManager()
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid)
         || isAssignedInstructor(resource.data.courseId);
 
       allow create, update: if isLearningManager() || isAssignedInstructor(request.resource.data.courseId);
@@ -1010,12 +1270,12 @@ service cloud.firestore {
 
     match /certificates/{certId} {
       allow get: if isLearningManager()
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid)
         || isVerifiedGuardianOf(resource.data.userId);
 
       allow list: if isLearningManager()
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
-        || (isSignedIn() && isGuardian() && resource.data.guardianId == request.auth.uid);
+        || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid)
+        || (isGuardian() && resource.data.guardianId == request.auth.uid && resource.data.status == 'issued');
 
       allow create, update: if isLearningManager();
       allow delete: if isAdmin();
@@ -1029,18 +1289,19 @@ service cloud.firestore {
     }
 
     match /learningNotifications/{notifId} {
-      allow get: if isLearningManager() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow list: if isLearningManager() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create: if isLearningManager() || isInstructor();
+      allow get: if isLearningManager() || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid);
+      allow list: if isLearningManager() || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(notifId)
+        && isValidLearningNotification(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && (isLearningManager()
+            || (('courseId' in request.resource.data) && isAssignedInstructor(request.resource.data.courseId)));
       allow update: if isSignedIn()
+        && isNotSuspended()
         && resource.data.userId == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
-      allow delete: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-    }
-
-    // Default Deny Everything Else
-    match /{document=**} {
-      allow read, write: if false;
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && request.resource.data.read is bool;
+      allow delete: if isAdmin() || (isSignedIn() && isNotSuspended() && resource.data.userId == request.auth.uid);
     }
   }
 }

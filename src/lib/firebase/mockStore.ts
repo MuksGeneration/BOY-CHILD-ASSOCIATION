@@ -1888,6 +1888,57 @@ class MockStore {
     }
   }
 
+  resetSensitiveSessionData(restoreDemoDefaults = false) {
+    this.liveCurrentUser = null;
+    this.currentUserUid = restoreDemoDefaults ? 'usr_boy_active' : '';
+    if (restoreDemoDefaults) {
+      this.users = { ...INITIAL_USERS };
+      this.guardianLinks = [...INITIAL_GUARDIAN_LINKS];
+      this.consentRecords = [...INITIAL_CONSENT_RECORDS];
+      this.membershipApplications = [...INITIAL_MEMBERSHIP_APPS];
+      this.concernReports = [...INITIAL_CONCERN_REPORTS];
+      this.safeguardingCases = [...INITIAL_SAFEGUARDING_CASES];
+      this.auditLogs = [...INITIAL_AUDIT_LOGS];
+      this.dppaRequests = [...INITIAL_DPPA_REQUESTS];
+      this.goals = [...INITIAL_GOALS];
+      this.questions = [...INITIAL_QUESTIONS];
+      this.attendance = [...INITIAL_ATTENDANCE];
+      this.notifications = [...INITIAL_NOTIFICATIONS];
+    } else {
+      this.users = {};
+      this.memberProfiles = {};
+      this.guardianLinks = [];
+      this.consentRecords = [];
+      this.membershipApplications = [];
+      this.circleMemberships = [];
+      this.sessions = [];
+      this.attendance = [];
+      this.goals = [];
+      this.questions = [];
+      this.concernReports = [];
+      this.safeguardingCases = [];
+      this.mentorApplications = [];
+      this.mentorReferees = [];
+      this.partnerApplications = [];
+      this.eventRegistrations = [];
+      this.notifications = [];
+      this.dppaRequests = [];
+      this.auditLogs = [];
+      this.contactMessages = [];
+      this.progressReports = [];
+      this.courseEnrollments = [];
+      this.lessonProgress = [];
+      this.assessmentAnswerKeys = [];
+      this.assessmentAttempts = [];
+      this.assignmentSubmissions = [];
+      this.sessionAttendance = [];
+      this.certificates = [];
+      this.learningNotifications = [];
+      this.zoomMeetingSecrets = {};
+    }
+    this.notifyListeners();
+  }
+
   getLiveCurrentUser(): AppUser | null {
     return this.liveCurrentUser;
   }
@@ -2095,6 +2146,19 @@ class MockStore {
         updatedAt: boyUser.updatedAt,
       };
     }
+    this.courseEnrollments = this.courseEnrollments.map((en) =>
+      en.userId === boyUid
+        ? {
+            ...en,
+            guardianConsentVerified: true,
+            status: en.status === 'pending' ? 'enrolled' : en.status,
+            updatedAt: boyUser.updatedAt,
+          }
+        : en
+    );
+    this.circleMemberships = this.circleMemberships.map((cm) =>
+      cm.userId === boyUid && cm.status === 'paused' ? { ...cm, status: 'active' } : cm
+    );
 
     const rec: ConsentRecord = {
       id: `consent_${Date.now()}`,
@@ -2124,15 +2188,29 @@ class MockStore {
 
   withdrawGuardianConsent(boyUid: string, guardianUid: string, reason: string) {
     if (this.users[boyUid]) {
+      const now = new Date().toISOString();
       this.users[boyUid].status = 'pending_guardian_consent';
-      this.users[boyUid].updatedAt = new Date().toISOString();
+      this.users[boyUid].updatedAt = now;
       if (this.memberProfiles[boyUid]) {
         this.memberProfiles[boyUid] = {
           ...this.memberProfiles[boyUid],
           status: 'pending_guardian_consent',
-          updatedAt: this.users[boyUid].updatedAt,
+          updatedAt: now,
         };
       }
+      this.courseEnrollments = this.courseEnrollments.map((en) =>
+        en.userId === boyUid
+          ? {
+              ...en,
+              guardianConsentVerified: false,
+              status: en.status === 'enrolled' || en.status === 'approved' ? 'pending' : en.status,
+              updatedAt: now,
+            }
+          : en
+      );
+      this.circleMemberships = this.circleMemberships.map((cm) =>
+        cm.userId === boyUid && cm.status === 'active' ? { ...cm, status: 'paused' } : cm
+      );
       const rec: ConsentRecord = {
         id: `consent_${Date.now()}`,
         boyId: boyUid,
@@ -2145,7 +2223,7 @@ class MockStore {
         verificationMethod: 'guardian_sms_otp',
         authorityEvidence: 'Verified Guardian Portal Session',
         reason,
-        createdAt: new Date().toISOString(),
+        createdAt: now,
         createdBy: guardianUid,
       };
       this.consentRecords.unshift(rec);

@@ -8,12 +8,13 @@ import { AuthProvider } from '../hooks/useAuth';
 import * as UseAuthModule from '../hooks/useAuth';
 import { AuthPage, getPostAuthRoute } from '../features/auth/AuthPage';
 import { ProtectedRoute } from '../App';
-import { validateFirebaseConfig, resolveFirestoreDatabaseId } from '../lib/firebase/config';
+import { validateFirebaseConfig, resolveFirestoreDatabaseId, ensureFirestoreNetworkEnabled } from '../lib/firebase/config';
 import {
   classifyFirestoreError,
   mapAuthErrorToUserMessage,
   withFirestoreRetry,
   runFirestoreConnectivityDiagnostic,
+  probeFirestoreViaRest,
 } from '../lib/firebase/diagnostics';
 import { handleFirestoreError, OperationType } from '../lib/firebase/errors';
 import { isDemoModeEnabled } from '../lib/firebase/firebase';
@@ -188,6 +189,13 @@ describe('Firebase Configuration, Error Classification & Retry Resilience', () =
     );
     expect(resolved).toBe('ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0');
 
+    // Also guard against "(default)" overriding the provisioned named Firestore database
+    const preventedDefaultOverride = resolveFirestoreDatabaseId(
+      '(default)',
+      'ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0'
+    );
+    expect(preventedDefaultOverride).toBe('ai-studio-boychildassociat-e2cf5f8e-ec8b-4c04-89e0-7eec41b5c3d0');
+
     const rtdbInvalid = validateFirebaseConfig({
       apiKey: 'AIzaTestKey123456',
       authDomain: 'bca-test.firebaseapp.com',
@@ -200,6 +208,20 @@ describe('Firebase Configuration, Error Classification & Retry Resilience', () =
     });
     expect(rtdbInvalid.valid).toBe(false);
     expect(rtdbInvalid.issues.some((i) => i.includes('databaseId'))).toBe(true);
+  });
+
+  it('bounds ensureFirestoreNetworkEnabled and verifies REST health check fallback handles HTTP 200/404 vs 403/network errors', async () => {
+    await expect(ensureFirestoreNetworkEnabled(20)).resolves.toBeUndefined();
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 404 }));
+    await expect(probeFirestoreViaRest(1000)).resolves.toBe(true);
+
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 403 }));
+    await expect(probeFirestoreViaRest(1000)).resolves.toBe(false);
+
+    fetchMock.mockRejectedValueOnce(new Error('Network down'));
+    await expect(probeFirestoreViaRest(1000)).resolves.toBe(false);
   });
 });
 

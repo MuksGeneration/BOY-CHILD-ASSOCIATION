@@ -105,7 +105,9 @@ export const GuardianPage: React.FC = () => {
       setBoyIdentifier('');
       setLinkAuthorityEvidence('');
       setFeedbackMsg(
-        `Verification code ${link.verificationCode} dispatched via ${VERIFICATION_METHOD_LABELS[parsed.data.verificationMethod]} for ${link.boyName}. Arbitrary linking remains blocked until verified.`
+        link.verificationCode && link.verificationCode !== 'DISPATCHED_TO_CHILD'
+          ? `Verification code ${link.verificationCode} dispatched via ${VERIFICATION_METHOD_LABELS[parsed.data.verificationMethod]} for ${link.boyName}. Arbitrary linking remains blocked until verified.`
+          : `Verification code securely dispatched to ${link.boyName}'s account and safeguarding desk via ${VERIFICATION_METHOD_LABELS[parsed.data.verificationMethod]}. Arbitrary linking remains blocked until verified.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not initiate guardian link.');

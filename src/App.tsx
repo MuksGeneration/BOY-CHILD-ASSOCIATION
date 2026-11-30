@@ -1,6 +1,7 @@
 import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { queryClient } from './lib/queryClient';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { Navbar } from './components/common/Navbar';
 import { Footer } from './components/common/Footer';
@@ -45,15 +46,6 @@ const CoursePlayerPage = lazy(() => import('./features/lms/CoursePlayerPage').th
 const InstructorStudioPage = lazy(() => import('./features/lms/InstructorStudioPage').then((m) => ({ default: m.InstructorStudioPage })));
 const LearningManagerPage = lazy(() => import('./features/lms/LearningManagerPage').then((m) => ({ default: m.LearningManagerPage })));
 const VerifyCertificatePage = lazy(() => import('./features/lms/VerifyCertificatePage').then((m) => ({ default: m.VerifyCertificatePage })));
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      refetchOnWindowFocus: false,
-      staleTime: 1000 * 60 * 5,
-    },
-  },
-});
 
 export const ProtectedRoute: React.FC<{
   children: React.ReactNode;

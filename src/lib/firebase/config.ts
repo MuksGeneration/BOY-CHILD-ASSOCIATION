@@ -28,12 +28,15 @@ export function isValidFirestoreDatabaseId(value: string): boolean {
 
 export function resolveFirestoreDatabaseId(envValue?: string, appletValue?: string): string {
   const cleanEnv = (envValue || '').trim();
-  if (isValidFirestoreDatabaseId(cleanEnv)) {
+  const cleanApplet = (appletValue || '').trim();
+  if (isValidFirestoreDatabaseId(cleanEnv) && !(cleanEnv === '(default)' && isValidFirestoreDatabaseId(cleanApplet) && cleanApplet !== '(default)')) {
     return cleanEnv;
   }
-  const cleanApplet = (appletValue || '').trim();
   if (isValidFirestoreDatabaseId(cleanApplet)) {
     return cleanApplet;
+  }
+  if (isValidFirestoreDatabaseId(cleanEnv)) {
+    return cleanEnv;
   }
   return '(default)';
 }
@@ -189,12 +192,20 @@ if (isFirebaseConfigured) {
   }
 }
 
-export async function ensureFirestoreNetworkEnabled(): Promise<void> {
+export async function ensureFirestoreNetworkEnabled(timeoutMs = 1500): Promise<void> {
   if (!db) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await enableNetwork(db);
+    await Promise.race([
+      enableNetwork(db),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
   } catch {
     // Ignore transient errors while bringing network back online
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

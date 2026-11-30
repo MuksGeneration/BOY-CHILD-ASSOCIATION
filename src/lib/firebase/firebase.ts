@@ -3,11 +3,16 @@ import {
   auth,
   db,
   functions,
+  firebaseConfig,
   googleProvider,
   testFirestoreConnection,
   ensureFirestoreNetworkEnabled,
 } from './config';
-import { runFirestoreConnectivityDiagnostic, withFirestoreRetry } from './diagnostics';
+import {
+  classifyFirestoreError,
+  runFirestoreConnectivityDiagnostic,
+  withFirestoreRetry,
+} from './diagnostics';
 import { handleFirestoreError, OperationType } from './errors';
 import { mockStore } from './mockStore';
 import {
@@ -137,11 +142,182 @@ const FALLBACK_CALLABLE_CODES = new Set([
   'functions/not-found',
   'functions/unimplemented',
   'functions/unavailable',
+  'functions/deadline-exceeded',
   'functions/internal',
   'not-found',
   'unimplemented',
   'unavailable',
+  'deadline-exceeded',
 ]);
+
+type FirestoreRestValue =
+  | { stringValue: string }
+  | { integerValue: string }
+  | { doubleValue: number }
+  | { booleanValue: boolean }
+  | { nullValue: null }
+  | { timestampValue: string }
+  | { arrayValue: { values?: FirestoreRestValue[] } }
+  | { mapValue: { fields?: Record<string, FirestoreRestValue> } };
+
+function decodeFirestoreRestValue(val: FirestoreRestValue | undefined): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return val.booleanValue;
+  if ('nullValue' in val) return null;
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return val.doubleValue;
+  if ('arrayValue' in val) {
+    return (val.arrayValue.values || []).map((v) => decodeFirestoreRestValue(v));
+  }
+  if ('mapValue' in val) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val.mapValue.fields || {})) {
+      out[k] = decodeFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function toFirestoreRestValue(val: unknown): FirestoreRestValue | undefined {
+  if (val === undefined) return undefined;
+  if (val === null) return { nullValue: null };
+  if (typeof val === 'string') return { stringValue: val };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.map((item) => toFirestoreRestValue(item)).filter((v): v is FirestoreRestValue => Boolean(v)),
+      },
+    };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, FirestoreRestValue> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      const converted = toFirestoreRestValue(v);
+      if (converted) fields[k] = converted;
+    }
+    return { mapValue: { fields } };
+  }
+  return undefined;
+}
+
+async function fetchUserDocViaRest(
+  fbUser: FirebaseUser
+): Promise<{ exists: boolean; data: Record<string, unknown> | null }> {
+  if (typeof fetch !== 'function') {
+    throw Object.assign(new Error('Network fetch API unavailable.'), { code: 'unavailable' });
+  }
+  const idToken = await fbUser.getIdToken();
+  const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${dbId}/documents/users/${encodeURIComponent(fbUser.uid)}?key=${encodeURIComponent(
+    firebaseConfig.apiKey
+  )}`;
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 8000) : undefined;
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (res.status === 404) {
+      return { exists: false, data: null };
+    }
+    if (res.status === 403) {
+      throw Object.assign(new Error('Permission denied reading user profile.'), { code: 'permission-denied' });
+    }
+    if (res.status === 401) {
+      throw Object.assign(new Error('Unauthenticated profile request.'), { code: 'unauthenticated' });
+    }
+    if (!res.ok) {
+      throw Object.assign(new Error(`Firestore REST error (${res.status}).`), { code: 'unavailable' });
+    }
+    const json = (await res.json()) as { fields?: Record<string, FirestoreRestValue> };
+    const decoded: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(json.fields || {})) {
+      decoded[k] = decodeFirestoreRestValue(v);
+    }
+    return { exists: true, data: decoded };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function createUserDocViaRest(
+  fbUser: FirebaseUser,
+  staticFields: Record<string, unknown>
+): Promise<void> {
+  if (typeof fetch !== 'function') {
+    throw Object.assign(new Error('Network fetch API unavailable.'), { code: 'unavailable' });
+  }
+  const idToken = await fbUser.getIdToken();
+  const dbName = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId || '(default)'}`;
+  const docName = `${dbName}/documents/users/${fbUser.uid}`;
+  const url = `https://firestore.googleapis.com/v1/${dbName}/documents:commit?key=${encodeURIComponent(
+    firebaseConfig.apiKey
+  )}`;
+
+  const fields: Record<string, FirestoreRestValue> = {};
+  for (const [k, v] of Object.entries(staticFields)) {
+    if (k === 'createdAt' || k === 'updatedAt') continue;
+    const converted = toFirestoreRestValue(v);
+    if (converted) fields[k] = converted;
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 8000) : undefined;
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        writes: [
+          {
+            currentDocument: { exists: false },
+            update: { name: docName, fields },
+          },
+          {
+            transform: {
+              document: docName,
+              fieldTransforms: [
+                { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+                { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+            },
+          },
+        ],
+      }),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (res.status === 403) {
+      throw Object.assign(new Error('Permission denied creating user profile.'), { code: 'permission-denied' });
+    }
+    if (res.status === 401) {
+      throw Object.assign(new Error('Unauthenticated profile creation request.'), { code: 'unauthenticated' });
+    }
+    if (!res.ok) {
+      throw Object.assign(new Error(`Firestore REST commit error (${res.status}).`), { code: 'unavailable' });
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 async function tryCallable<TReq, TRes>(name: string, payload: TReq): Promise<TRes | null> {
   if (!functions || !auth?.currentUser) return null;
@@ -207,13 +383,30 @@ export const firebaseService = {
       (fbUser.email || '').toLowerCase() === 'mukuladavid6@gmail.com' && fbUser.emailVerified;
 
     const userDocRef = doc(db, 'users', fbUser.uid);
-    const userDoc = await withFirestoreRetry(async () => {
-      await ensureFirestoreNetworkEnabled();
-      return getDoc(userDocRef);
-    });
+    let existingUserData: Record<string, unknown> | null = null;
+    try {
+      const userDoc = await withFirestoreRetry(
+        async () => {
+          await ensureFirestoreNetworkEnabled(1500);
+          return getDoc(userDocRef);
+        },
+        { maxAttempts: 2, baseDelayMs: 250 }
+      );
+      if (userDoc.exists()) {
+        existingUserData = userDoc.data();
+      }
+    } catch (sdkErr) {
+      if (classifyFirestoreError(sdkErr).category !== 'unavailable') {
+        throw sdkErr;
+      }
+      const restDoc = await fetchUserDocViaRest(fbUser);
+      if (restDoc.exists && restDoc.data) {
+        existingUserData = restDoc.data;
+      }
+    }
 
-    if (userDoc.exists()) {
-      const data = normalizeDoc<AppUser>(userDoc.id, userDoc.data());
+    if (existingUserData) {
+      const data = normalizeDoc<AppUser>(fbUser.uid, existingUserData);
       if (data.status === 'suspended') {
         await fbSignOut(auth).catch(() => undefined);
         throw new Error('This account has been suspended by an administrator.');
@@ -321,7 +514,14 @@ export const firebaseService = {
       payload.instructorAuthorized = true;
     }
 
-    await withFirestoreRetry(() => setDoc(userDocRef, payload));
+    try {
+      await withFirestoreRetry(() => setDoc(userDocRef, payload), { maxAttempts: 2, baseDelayMs: 250 });
+    } catch (sdkErr) {
+      if (classifyFirestoreError(sdkErr).category !== 'unavailable') {
+        throw sdkErr;
+      }
+      await createUserDocViaRest(fbUser, payload);
+    }
     return initializedProfile;
   },
 
@@ -463,6 +663,7 @@ export const firebaseService = {
     if (isFirebaseConfigured && auth) {
       await fbSignOut(auth);
     }
+    mockStore.resetSensitiveSessionData(isDemoModeEnabled);
   },
 
   async resetPassword(email: string): Promise<void> {
@@ -790,42 +991,169 @@ export const firebaseService = {
           mockStore.notifyExternalSubscribers();
         },
         (err) => console.warn('Event registrations listener error:', err.message)
-      ),
-      onSnapshot(
-        collection(db, 'sessions'),
-        (snap) => {
-          if (!isDemoModeEnabled || !snap.empty) {
-            mockStore.sessions = snap.docs.map((d) => normalizeDoc<CircleSession>(d.id, d.data()));
-            mockStore.notifyExternalSubscribers();
-          }
-        },
-        (err) => console.warn('Sessions listener error:', err.message)
       )
     );
+
+    if (role === 'admin' || role === 'coordinator') {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'sessions'),
+          (snap) => {
+            if (!isDemoModeEnabled || !snap.empty) {
+              mockStore.sessions = snap.docs.map((d) => normalizeDoc<CircleSession>(d.id, d.data()));
+              mockStore.notifyExternalSubscribers();
+            }
+          },
+          (err) => console.warn('Sessions listener error:', err.message)
+        )
+      );
+    } else {
+      let circleSessionsSub: Unsubscribe | null = null;
+      let activeSessionCircleId = '';
+      const syncCircleSessions = (circleId?: string) => {
+        const clean = (circleId || '').trim();
+        if (clean === activeSessionCircleId) return;
+        activeSessionCircleId = clean;
+        if (circleSessionsSub) {
+          circleSessionsSub();
+          circleSessionsSub = null;
+        }
+        if (!clean || !db) return;
+        circleSessionsSub = onSnapshot(
+          query(collection(db, 'sessions'), where('circleId', '==', clean)),
+          (snap) => {
+            if (!isDemoModeEnabled || !snap.empty) {
+              mockStore.sessions = snap.docs.map((d) => normalizeDoc<CircleSession>(d.id, d.data()));
+              mockStore.notifyExternalSubscribers();
+            }
+          },
+          (err) => console.warn('Circle sessions listener error:', err.message)
+        );
+      };
+
+      syncCircleSessions(mockStore.getLiveCurrentUser()?.circleId || mockStore.memberProfiles[uid]?.circleId);
+      const unsubUserDoc = onSnapshot(
+        doc(db, 'users', uid),
+        (snap) => {
+          if (snap.exists()) {
+            const u = normalizeDoc<AppUser>(snap.id, snap.data());
+            mockStore.setCurrentUserRecord({ ...u, uid: u.uid || snap.id });
+            syncCircleSessions(u.circleId);
+          }
+        },
+        (err) => console.warn('User circle sync listener skipped:', err.message)
+      );
+      unsubs.push(unsubUserDoc, () => {
+        if (circleSessionsSub) circleSessionsSub();
+      });
+    }
 
     return () => unsubs.forEach((u) => u());
   },
 
   subscribeMentorData(uid: string): Unsubscribe {
     if (!isFirebaseConfigured || !db || !auth?.currentUser) return () => undefined;
+
+    let circleRosterUnsubs: Unsubscribe[] = [];
+    let circleQuestionUnsubs: Unsubscribe[] = [];
+    let circleSessionUnsubs: Unsubscribe[] = [];
+    let activeCircleKey = '';
+
+    const clearCircleListeners = () => {
+      circleRosterUnsubs.forEach((u) => u());
+      circleRosterUnsubs = [];
+      circleQuestionUnsubs.forEach((u) => u());
+      circleQuestionUnsubs = [];
+      circleSessionUnsubs.forEach((u) => u());
+      circleSessionUnsubs = [];
+    };
+
+    const syncCircleScopedListeners = (circleIds: string[]) => {
+      const normalized = Array.from(new Set(circleIds)).filter(Boolean).slice(0, 10);
+      const nextKey = normalized.join(',');
+      if (nextKey === activeCircleKey) return;
+      activeCircleKey = nextKey;
+
+      clearCircleListeners();
+      if (normalized.length === 0 || !db) return;
+
+      const rosterMap = new Map<string, CircleMembership>();
+      const questionMap = new Map<string, Question>();
+      const sessionMap = new Map<string, CircleSession>();
+
+      normalized.forEach((cid) => {
+        circleRosterUnsubs.push(
+          onSnapshot(
+            query(collection(db!, 'circleMemberships'), where('circleId', '==', cid)),
+            (snap) => {
+              for (const [id, item] of rosterMap.entries()) {
+                if (item.circleId === cid) rosterMap.delete(id);
+              }
+              snap.docs.forEach((d) => {
+                rosterMap.set(d.id, normalizeDoc<CircleMembership>(d.id, d.data()));
+              });
+              mockStore.circleMemberships = Array.from(rosterMap.values());
+              mockStore.notifyExternalSubscribers();
+            },
+            (err) => console.warn('Mentor circle memberships listener error:', err.message)
+          )
+        );
+
+        circleQuestionUnsubs.push(
+          onSnapshot(
+            query(collection(db!, 'questions'), where('circleId', '==', cid)),
+            (snap) => {
+              for (const [id, item] of questionMap.entries()) {
+                if (item.circleId === cid) questionMap.delete(id);
+              }
+              snap.docs.forEach((d) => {
+                questionMap.set(d.id, normalizeDoc<Question>(d.id, d.data()));
+              });
+              mockStore.questions = Array.from(questionMap.values());
+              mockStore.notifyExternalSubscribers();
+            },
+            (err) => console.warn('Mentor questions listener error:', err.message)
+          )
+        );
+
+        circleSessionUnsubs.push(
+          onSnapshot(
+            query(collection(db!, 'sessions'), where('circleId', '==', cid)),
+            (snap) => {
+              for (const [id, item] of sessionMap.entries()) {
+                if (item.circleId === cid) sessionMap.delete(id);
+              }
+              snap.docs.forEach((d) => {
+                sessionMap.set(d.id, normalizeDoc<CircleSession>(d.id, d.data()));
+              });
+              mockStore.sessions = Array.from(sessionMap.values());
+              mockStore.notifyExternalSubscribers();
+            },
+            (err) => console.warn('Mentor sessions listener error:', err.message)
+          )
+        );
+      });
+    };
+
+    const initialAssigned = mockStore.circles
+      .filter((c) => c.leadMentorId === uid || (c.coMentorIds && c.coMentorIds.includes(uid)))
+      .map((c) => c.id);
+    syncCircleScopedListeners(initialAssigned);
+
     const unsubs: Unsubscribe[] = [
       onSnapshot(
-        query(collection(db, 'circleMemberships'), where('leadMentorId', '==', uid)),
+        collection(db, 'mentorshipCircles'),
         (snap) => {
-          mockStore.circleMemberships = snap.docs.map((d) =>
-            normalizeDoc<CircleMembership>(d.id, d.data())
-          );
-          mockStore.notifyExternalSubscribers();
+          if (!snap.empty) {
+            mockStore.circles = snap.docs.map((d) => normalizeDoc<Circle>(d.id, d.data()));
+            mockStore.notifyExternalSubscribers();
+            const assigned = mockStore.circles
+              .filter((c) => c.leadMentorId === uid || (c.coMentorIds && c.coMentorIds.includes(uid)))
+              .map((c) => c.id);
+            syncCircleScopedListeners(assigned);
+          }
         },
-        (err) => console.warn('Mentor circle memberships listener error:', err.message)
-      ),
-      onSnapshot(
-        collection(db, 'questions'),
-        (snap) => {
-          mockStore.questions = snap.docs.map((d) => normalizeDoc<Question>(d.id, d.data()));
-          mockStore.notifyExternalSubscribers();
-        },
-        (err) => console.warn('Mentor questions listener error:', err.message)
+        (err) => console.warn('Mentor circles listener error:', err.message)
       ),
       onSnapshot(
         query(collection(db, 'attendance'), where('mentorId', '==', uid)),
@@ -845,14 +1173,9 @@ export const firebaseService = {
         },
         (err) => console.warn('Mentor progressReports listener error:', err.message)
       ),
-      onSnapshot(
-        collection(db, 'eventRegistrations'),
-        (snap) => {
-          mockStore.eventRegistrations = snap.docs.map((d) => normalizeDoc<EventRegistration>(d.id, d.data()));
-          mockStore.notifyExternalSubscribers();
-        },
-        (err) => console.warn('Mentor eventRegistrations listener error:', err.message)
-      ),
+      () => {
+        clearCircleListeners();
+      },
     ];
     return () => unsubs.forEach((u) => u());
   },
@@ -1122,36 +1445,65 @@ export const firebaseService = {
     }
 
     // Mentor role: strictly scoped to assigned circles only; never queries `users` collection.
-    let profileSub: Unsubscribe | null = null;
+    let profileSubs: Unsubscribe[] = [];
+    let membershipSubs: Unsubscribe[] = [];
     let activeCircleKey = '';
 
-    const syncProfileListener = (circleIds: string[]) => {
+    const clearMentorDirSubs = () => {
+      profileSubs.forEach((u) => u());
+      profileSubs = [];
+      membershipSubs.forEach((u) => u());
+      membershipSubs = [];
+    };
+
+    const syncMentorCircleDirectory = (circleIds: string[]) => {
       const normalized = Array.from(new Set(circleIds)).filter(Boolean).slice(0, 10);
       const nextKey = normalized.join(',');
       if (nextKey === activeCircleKey) return;
       activeCircleKey = nextKey;
-      if (profileSub) {
-        profileSub();
-        profileSub = null;
-      }
+      clearMentorDirSubs();
       if (normalized.length === 0 || !db) return;
-      profileSub = onSnapshot(
-        query(collection(db, 'memberProfiles'), where('circleId', 'in', normalized)),
-        (snap) => {
-          snap.docs.forEach((d) => {
-            const p = normalizeDoc<MemberProfile>(d.id, d.data());
-            mockStore.memberProfiles[d.id] = { ...p, uid: p.uid || d.id };
-          });
-          mockStore.notifyExternalSubscribers();
-        },
-        (err) => console.warn('Mentor directory memberProfiles listener error:', err.message)
-      );
+
+      const membershipMap = new Map<string, CircleMembership>();
+
+      normalized.forEach((cid) => {
+        profileSubs.push(
+          onSnapshot(
+            query(collection(db!, 'memberProfiles'), where('circleId', '==', cid)),
+            (snap) => {
+              snap.docs.forEach((d) => {
+                const p = normalizeDoc<MemberProfile>(d.id, d.data());
+                mockStore.memberProfiles[d.id] = { ...p, uid: p.uid || d.id };
+              });
+              mockStore.notifyExternalSubscribers();
+            },
+            (err) => console.warn('Mentor directory memberProfiles listener error:', err.message)
+          )
+        );
+
+        membershipSubs.push(
+          onSnapshot(
+            query(collection(db!, 'circleMemberships'), where('circleId', '==', cid)),
+            (snap) => {
+              for (const [id, item] of membershipMap.entries()) {
+                if (item.circleId === cid) membershipMap.delete(id);
+              }
+              snap.docs.forEach((d) => {
+                membershipMap.set(d.id, normalizeDoc<CircleMembership>(d.id, d.data()));
+              });
+              mockStore.circleMemberships = Array.from(membershipMap.values());
+              mockStore.notifyExternalSubscribers();
+            },
+            (err) => console.warn('Mentor directory memberships listener error:', err.message)
+          )
+        );
+      });
     };
 
     const initialAssigned = mockStore.circles
       .filter((c) => c.leadMentorId === uid || (c.coMentorIds && c.coMentorIds.includes(uid)))
       .map((c) => c.id);
-    syncProfileListener(initialAssigned);
+    syncMentorCircleDirectory(initialAssigned);
 
     const unsubCircles = onSnapshot(
       collection(db, 'mentorshipCircles'),
@@ -1161,28 +1513,16 @@ export const firebaseService = {
           const assigned = mockStore.circles
             .filter((c) => c.leadMentorId === uid || (c.coMentorIds && c.coMentorIds.includes(uid)))
             .map((c) => c.id);
-          syncProfileListener(assigned);
+          syncMentorCircleDirectory(assigned);
           mockStore.notifyExternalSubscribers();
         }
       },
       (err) => console.warn('Mentor directory circles listener error:', err.message)
     );
 
-    const unsubMemberships = onSnapshot(
-      query(collection(db, 'circleMemberships'), where('leadMentorId', '==', uid)),
-      (snap) => {
-        mockStore.circleMemberships = snap.docs.map((d) =>
-          normalizeDoc<CircleMembership>(d.id, d.data())
-        );
-        mockStore.notifyExternalSubscribers();
-      },
-      (err) => console.warn('Mentor directory memberships listener error:', err.message)
-    );
-
     return () => {
       unsubCircles();
-      unsubMemberships();
-      if (profileSub) profileSub();
+      clearMentorDirSubs();
     };
   },
 
@@ -1873,7 +2213,7 @@ export const firebaseService = {
         verificationMethod: GuardianVerificationMethod;
         authorityEvidence: string;
       },
-      { linkId: string; verificationCode: string; boyId: string }
+      { linkId: string; verificationCode?: string; codeDispatched?: boolean; boyId: string }
     >('requestGuardianLink', {
       boyEmailOrUid: boyIdentifier,
       relationship,
@@ -1892,7 +2232,7 @@ export const firebaseService = {
         boyId: cloudRes.boyId,
         boyName: 'Pending Verification',
         relationship,
-        verificationCode: cloudRes.verificationCode,
+        verificationCode: cloudRes.verificationCode || 'DISPATCHED_TO_CHILD',
         verificationMethod,
         authorityEvidence,
         status: 'pending_verification',
@@ -2526,30 +2866,67 @@ export const firebaseService = {
     const isInstructorRole =
       role === 'instructor' || (role === 'mentor' && instructorAuthorized === true);
 
-    const coursesQuery = isManager
-      ? collection(db, 'courses')
-      : isInstructorRole && uid
-      ? collection(db, 'courses')
-      : query(collection(db, 'courses'), where('status', '==', 'published'));
+    if (isManager) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'courses'),
+          (snap) => {
+            if (!isDemoModeEnabled || !snap.empty) {
+              mockStore.courses = snap.docs.map((d) => normalizeDoc<Course>(d.id, d.data()));
+              mockStore.notifyExternalSubscribers();
+            }
+          },
+          (err) => console.warn('Courses listener skipped:', err.message)
+        )
+      );
+    } else if (isInstructorRole && uid) {
+      const courseMap = new Map<string, Course>();
+      const syncCourseMap = () => {
+        mockStore.courses = Array.from(courseMap.values());
+        mockStore.notifyExternalSubscribers();
+      };
+      const addCourseSnapshot = (docs: Array<{ id: string; data: () => Record<string, unknown> }>) => {
+        docs.forEach((d) => {
+          const c = normalizeDoc<Course>(d.id, d.data());
+          courseMap.set(c.id, c);
+        });
+        if (!isDemoModeEnabled || docs.length > 0) {
+          syncCourseMap();
+        }
+      };
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'courses'), where('status', '==', 'published')),
+          (snap) => addCourseSnapshot(snap.docs),
+          (err) => console.warn('Published courses listener skipped:', err.message)
+        ),
+        onSnapshot(
+          query(collection(db, 'courses'), where('instructorIds', 'array-contains', uid)),
+          (snap) => addCourseSnapshot(snap.docs),
+          (err) => console.warn('Assigned courses listener skipped:', err.message)
+        ),
+        onSnapshot(
+          query(collection(db, 'courses'), where('createdBy', '==', uid)),
+          (snap) => addCourseSnapshot(snap.docs),
+          (err) => console.warn('Created courses listener skipped:', err.message)
+        )
+      );
+    } else {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'courses'), where('status', '==', 'published')),
+          (snap) => {
+            if (!isDemoModeEnabled || !snap.empty) {
+              mockStore.courses = snap.docs.map((d) => normalizeDoc<Course>(d.id, d.data()));
+              mockStore.notifyExternalSubscribers();
+            }
+          },
+          (err) => console.warn('Published courses listener skipped:', err.message)
+        )
+      );
+    }
 
     unsubs.push(
-      onSnapshot(
-        coursesQuery,
-        (snap) => {
-          if (!isDemoModeEnabled || !snap.empty) {
-            const loaded = snap.docs.map((d) => normalizeDoc<Course>(d.id, d.data()));
-            mockStore.courses = isManager
-              ? loaded
-              : loaded.filter(
-                  (c) =>
-                    c.status === 'published' ||
-                    (uid && (c.createdBy === uid || c.instructorIds.includes(uid)))
-                );
-            mockStore.notifyExternalSubscribers();
-          }
-        },
-        (err) => console.warn('Courses listener skipped:', err.message)
-      ),
       onSnapshot(
         query(collection(db, 'courseModules'), where('status', '==', 'published')),
         (snap) => {
@@ -2672,8 +3049,16 @@ export const firebaseService = {
   subscribeCourseWorkspace(courseId: string, uid?: string, role?: UserRole): Unsubscribe {
     if (!isFirebaseConfigured || !db || !courseId) return () => undefined;
     const unsubs: Unsubscribe[] = [];
-    const isStaff =
-      role === 'instructor' || role === 'learning_manager' || role === 'admin' || role === 'mentor';
+    const targetCourse = mockStore.courses.find((c) => c.id === courseId);
+    const isManager = role === 'learning_manager' || role === 'admin';
+    const isCourseInstructor =
+      Boolean(uid) &&
+      (role === 'instructor' || (role === 'mentor' && mockStore.getLiveCurrentUser()?.instructorAuthorized === true)) &&
+      Boolean(
+        targetCourse &&
+          (targetCourse.createdBy === uid || targetCourse.instructorIds.includes(uid!))
+      );
+    const isStaff = isManager || isCourseInstructor;
 
     unsubs.push(
       onSnapshot(
@@ -2917,13 +3302,18 @@ export const firebaseService = {
     courseInput: Partial<Course> & { id?: string; title: string; category: string },
     actorUid: string
   ): Promise<Course> {
+    const isNew = !courseInput.id || !mockStore.courses.some((c) => c.id === courseInput.id);
     const saved = mockStore.upsertCourseDraft(courseInput, actorUid);
     if (isFirebaseConfigured && db && auth?.currentUser) {
+      const { createdAt: _c, updatedAt: _u, ...rest } = saved as unknown as Record<string, unknown>;
+      void _c;
+      void _u;
       try {
         await setDoc(
           doc(db, 'courses', saved.id),
           {
-            ...stripUndefined(saved as unknown as Record<string, unknown>),
+            ...stripUndefined(rest),
+            ...(isNew ? { createdAt: serverTimestamp() } : {}),
             updatedAt: serverTimestamp(),
           },
           { merge: true }
@@ -3014,13 +3404,18 @@ export const firebaseService = {
   async saveCourseModule(
     input: Omit<CourseModule, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
   ): Promise<CourseModule> {
+    const isNew = !input.id || !mockStore.courseModules.some((m) => m.id === input.id);
     const saved = mockStore.upsertCourseModule(input);
     if (isFirebaseConfigured && db && auth?.currentUser) {
+      const { createdAt: _c, updatedAt: _u, ...rest } = saved as unknown as Record<string, unknown>;
+      void _c;
+      void _u;
       try {
         await setDoc(
           doc(db, 'courseModules', saved.id),
           {
-            ...stripUndefined(saved as unknown as Record<string, unknown>),
+            ...stripUndefined(rest),
+            ...(isNew ? { createdAt: serverTimestamp() } : {}),
             updatedAt: serverTimestamp(),
           },
           { merge: true }
@@ -3035,13 +3430,18 @@ export const firebaseService = {
   async saveCourseLesson(
     input: Omit<CourseLesson, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
   ): Promise<CourseLesson> {
+    const isNew = !input.id || !mockStore.courseLessons.some((l) => l.id === input.id);
     const saved = mockStore.upsertCourseLesson(input);
     if (isFirebaseConfigured && db && auth?.currentUser) {
+      const { createdAt: _c, updatedAt: _u, ...rest } = saved as unknown as Record<string, unknown>;
+      void _c;
+      void _u;
       try {
         await setDoc(
           doc(db, 'courseLessons', saved.id),
           {
-            ...stripUndefined(saved as unknown as Record<string, unknown>),
+            ...stripUndefined(rest),
+            ...(isNew ? { createdAt: serverTimestamp() } : {}),
             updatedAt: serverTimestamp(),
           },
           { merge: true }
@@ -3225,13 +3625,18 @@ export const firebaseService = {
   async saveAssessment(
     input: Omit<Assessment, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
   ): Promise<Assessment> {
+    const isNew = !input.id || !mockStore.assessments.some((a) => a.id === input.id);
     const saved = mockStore.upsertAssessment(input);
     if (isFirebaseConfigured && db && auth?.currentUser) {
+      const { createdAt: _c, updatedAt: _u, ...rest } = saved as unknown as Record<string, unknown>;
+      void _c;
+      void _u;
       try {
         await setDoc(
           doc(db, 'assessments', saved.id),
           {
-            ...stripUndefined(saved as unknown as Record<string, unknown>),
+            ...stripUndefined(rest),
+            ...(isNew ? { createdAt: serverTimestamp() } : {}),
             updatedAt: serverTimestamp(),
           },
           { merge: true }

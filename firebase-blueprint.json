@@ -48,6 +48,8 @@
         "schoolOrOccupation": { "type": "string" },
         "interests": { "type": "array" },
         "circleId": { "type": "string" },
+        "guardianId": { "type": "string" },
+        "guardianConsentVerified": { "type": "boolean" },
         "membershipNumber": { "type": "string" },
         "achievements": { "type": "array" },
         "attendanceCount": { "type": "number" },
@@ -67,7 +69,7 @@
         "boyId": { "type": "string" },
         "boyName": { "type": "string" },
         "relationship": { "type": "string" },
-        "verificationCode": { "type": "string" },
+        "verificationCodeHash": { "type": "string" },
         "verificationMethod": { "type": "string" },
         "authorityEvidence": { "type": "string" },
         "verifiedBy": { "type": "string" },
@@ -78,6 +80,18 @@
         "createdBy": { "type": "string" }
       },
       "required": ["guardianId", "boyId", "verificationMethod", "status", "createdAt", "updatedAt", "createdBy"]
+    },
+    "guardianLinkSecrets": {
+      "description": "Backend-only hashed/salted verification codes for guardian link confirmation (Admin SDK only).",
+      "properties": {
+        "linkId": { "type": "string" },
+        "boyId": { "type": "string" },
+        "guardianId": { "type": "string" },
+        "codeHash": { "type": "string" },
+        "expiresAt": { "type": "string" },
+        "createdAt": { "type": "timestamp" }
+      },
+      "required": ["linkId", "boyId", "guardianId", "codeHash", "createdAt"]
     },
     "consentRecords": {
       "description": "Immutable versioned guardian consent grants and withdrawals with authority verification proof.",
@@ -217,6 +231,7 @@
         "memberName": { "type": "string" },
         "ageCategory": { "type": "string" },
         "leadMentorId": { "type": "string" },
+        "coMentorIds": { "type": "array" },
         "status": { "type": "string", "enum": ["active", "paused", "completed"] },
         "createdAt": { "type": "timestamp" },
         "updatedAt": { "type": "timestamp" },

@@ -1,5 +1,5 @@
 import { doc, getDocFromServer } from 'firebase/firestore';
-import { db, ensureFirestoreNetworkEnabled, isFirebaseConfigured, firebaseValidation } from './config';
+import { db, ensureFirestoreNetworkEnabled, firebaseConfig, isFirebaseConfigured, firebaseValidation } from './config';
 
 export type FirestoreConnectivityState =
   | 'checking'
@@ -237,6 +237,32 @@ export function mapAuthErrorToUserMessage(err: unknown): {
   };
 }
 
+export async function probeFirestoreViaRest(timeoutMs = 5000): Promise<boolean> {
+  if (typeof fetch !== 'function' || !firebaseConfig.projectId || !firebaseConfig.apiKey) {
+    return false;
+  }
+  const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${dbId}/documents/test/connection?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const abortTimer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    // 200 (doc exists) or 404 (doc missing, DB online and rules allowed test/connection) both prove live reachability
+    return res.status === 200 || res.status === 404;
+  } catch {
+    return false;
+  } finally {
+    if (abortTimer) clearTimeout(abortTimer);
+  }
+}
+
 export async function runFirestoreConnectivityDiagnostic(
   probeFn?: () => Promise<unknown>,
   timeoutMs = 8000
@@ -254,14 +280,16 @@ export async function runFirestoreConnectivityDiagnostic(
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await ensureFirestoreNetworkEnabled();
-    const probePromise = probeFn ? probeFn() : getDocFromServer(doc(db, 'test', 'connection'));
+    const runProbe = async () => {
+      await ensureFirestoreNetworkEnabled(1500);
+      return probeFn ? probeFn() : getDocFromServer(doc(db!, 'test', 'connection'));
+    };
     const timeoutPromise = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         reject(Object.assign(new Error('Database health check timed out (unavailable).'), { code: 'unavailable' }));
       }, timeoutMs);
     });
-    await Promise.race([probePromise, timeoutPromise]);
+    await Promise.race([runProbe(), timeoutPromise]);
     return {
       reachable: true,
       state: 'connected',
@@ -271,6 +299,20 @@ export async function runFirestoreConnectivityDiagnostic(
     };
   } catch (err) {
     const classified = classifyFirestoreError(err);
+    // If default SDK probe stalled with unavailable (e.g. WebChannel blocked by proxy/iframe)
+    // and no custom probeFn was passed in tests, verify via plain HTTPS Firestore REST API.
+    if (!probeFn && classified.category === 'unavailable') {
+      const restOk = await probeFirestoreViaRest(Math.min(4000, timeoutMs));
+      if (restOk) {
+        return {
+          reachable: true,
+          state: 'connected',
+          latencyMs: Date.now() - start,
+          diagnosticRef: 'BCA-DB-ONLINE',
+          userMessage: 'Connected to BCA Cloud Firestore.',
+        };
+      }
+    }
     return {
       reachable: false,
       state: classified.connectivityState,

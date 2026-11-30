@@ -129,6 +129,10 @@ export default defineConfig(() => {
               urlPattern: /^https:\/\/(www\.)?(google|gstatic)\.com\/recaptcha\/.*/i,
               handler: 'NetworkOnly',
             },
+            {
+              urlPattern: /^https:\/\/.*\.googleapis\.com\/.*/i,
+              handler: 'NetworkOnly',
+            },
           ],
         },
         devOptions: {

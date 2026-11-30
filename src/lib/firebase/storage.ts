@@ -254,7 +254,10 @@ export async function uploadLmsSubmissionFile(
     throw new Error('Submission files must be PDF, Word, PowerPoint, or image up to 30 MB.');
   }
 
-  if (isFirebaseConfigured && storage && auth?.currentUser) {
+  if (isFirebaseConfigured && storage) {
+    if (!auth?.currentUser) {
+      throw new Error('Live authenticated session is required to upload assignment submissions.');
+    }
     const storageRef = ref(storage, storagePath);
     await uploadBytes(storageRef, file, {
       contentType: file.type,
